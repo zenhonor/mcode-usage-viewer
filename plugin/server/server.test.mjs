@@ -69,7 +69,7 @@ test('answers initialize, lists tools and returns session stats', async () => {
 
     assert.equal(replies[0].result.serverInfo.name, 'hud');
     const names = replies[1].result.tools.map((tool) => tool.name);
-    assert.deepEqual([...names].sort(), ['get_config', 'plan_quota', 'session_stats', 'set_config']);
+    assert.deepEqual([...names].sort(), ['get_config', 'provider_quota', 'session_stats', 'set_config']);
 
     const payload = JSON.parse(replies[2].result.content[0].text);
     assert.equal(payload.ok, true);
@@ -189,11 +189,32 @@ test('set_config clears the stored key only for an explicit empty string', async
   }
 });
 
-test('plan_quota reports no-key without a configured key', async () => {
+test('provider_quota reports no-provider without a key or a network call', async () => {
   const dataDir = freshConfigDir();
   try {
+    // No key is stored anywhere. A registered provider would answer `no-key` here, so
+    // `no-provider` proves the registry check short-circuits before any fetch.
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
-      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'plan_quota', arguments: {} } },
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'provider_quota', arguments: { model: 'acme/whatever' } } },
+    ]);
+    assert.deepEqual(toolPayload(replies[0]), { ok: false, reason: 'no-provider' });
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('provider_quota reports no-key when config.yaml holds no usable key', async () => {
+  const dataDir = freshConfigDir();
+  try {
+    writeFileSync(join(dataDir, 'config.yaml'), [
+      'custom_provider:',
+      '  opencode-go:',
+      '    options:',
+      '      apiKey: sk-xxx',
+      '',
+    ].join('\n'), 'utf8');
+    const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'provider_quota', arguments: { model: 'custom_provider:opencode-go/x' } } },
     ]);
     assert.deepEqual(toolPayload(replies[0]), { ok: false, reason: 'no-key' });
   } finally {
@@ -216,7 +237,7 @@ test('set_config reports an io failure instead of a JSON-RPC error', async () =>
   }
 });
 
-test('get_config and plan_quota answer an unreadable config with the io shape', async () => {
+test('get_config and provider_quota answer an unreadable config with the io shape', async () => {
   const dataDir = freshConfigDir();
   try {
     // A file where the session-hud directory belongs does NOT make `readConfig` throw:
@@ -225,10 +246,11 @@ test('get_config and plan_quota answer an unreadable config with the io shape', 
     mkdirSync(join(dataDir, 'v2', 'plugin-data', 'session-hud', 'config.json'), { recursive: true });
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
       { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_config', arguments: {} } },
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'plan_quota', arguments: {} } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'provider_quota', arguments: { model: 'custom_provider:opencode-go/x' } } },
     ]);
     const repliesById = byId(replies);
     assert.deepEqual(toolPayload(repliesById.get(1)), { ok: false, reason: 'io' });
+    // readConfig throws before the provider registry or any fetch is reached.
     assert.deepEqual(toolPayload(repliesById.get(2)), { ok: false, reason: 'io' });
     assert.equal(repliesById.get(1).result.isError, undefined);
     assert.equal(repliesById.get(2).result.isError, undefined);

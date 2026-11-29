@@ -1,7 +1,7 @@
 import { createInterface } from 'node:readline';
 
 import { keyHint, readConfig, writeConfig } from './config.mjs';
-import { fetchQuota } from './quota.mjs';
+import { fetchProviderQuota } from './providers.mjs';
 import { readSessionStats } from './stats.mjs';
 
 const TOOLS = [
@@ -16,9 +16,14 @@ const TOOLS = [
     },
   },
   {
-    name: 'plan_quota',
-    description: "Remaining MiniMax plan quota for the 5-hour and weekly windows.",
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    name: 'provider_quota',
+    description: 'Remaining plan quota for the provider that serves the given source-qualified model.',
+    inputSchema: {
+      type: 'object',
+      properties: { model: { type: 'string' } },
+      required: ['model'],
+      additionalProperties: false,
+    },
   },
   {
     name: 'get_config',
@@ -48,16 +53,16 @@ async function callTool(name, args) {
       return text({ ok: false, reason: error?.code ?? 'parse' });
     }
   }
-  if (name === 'plan_quota') {
+  if (name === 'provider_quota') {
     // A config read failure is an `io` answer, not a JSON-RPC error: the hook can only
     // branch on `{ok:false, reason}` and would otherwise label it `network`.
-    let config;
     try {
-      config = readConfig();
+      const storedKey = readConfig().subscriptionKey;
+      const result = await fetchProviderQuota({ model: String(args?.model ?? ''), storedKey });
+      return text(result);
     } catch {
       return text({ ok: false, reason: 'io' });
     }
-    return text(await fetchQuota({ key: config.subscriptionKey, region: config.region }));
   }
   if (name === 'get_config') {
     try {
