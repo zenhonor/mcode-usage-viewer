@@ -38,7 +38,7 @@
 | `PLUGIN_ROOT/server/quota.mjs` | 额度接口解析与请求（纯函数，可注入 fetch） |
 | `PLUGIN_ROOT/server/quota.test.mjs` | `node --test`：正常、401、网络、业务错误 |
 | `PLUGIN_ROOT/server/config.mjs` | 读写在 `<dataDir>/v2/plugin-data/session-hud/config.json` |
-| `PLUGIN_ROOT/server/hud.mcp.json` | MCP server 声明 |
+| `PLUGIN_ROOT/hud.mcp.json` | MCP server 声明（放包根：这样 `./server/hud-server.mjs` 按声明目录解析和按包根解析都成立） |
 | `PLUGIN_ROOT/server/hud-server.mjs` | stdio JSON-RPC，暴露 4 个工具 |
 | `PLUGIN_ROOT/server/server.test.mjs` | 端到端：spawn 真实进程走完整握手 |
 | `PLUGIN_ROOT/server/probe-quota.mjs` | 一次性探针：打印额度接口原始响应 |
@@ -372,7 +372,7 @@ git commit -m "feat: add session usage collector with hit-rate and throughput"
 ### Task 3: MCP server 骨架与 session_stats
 
 **Files:**
-- Create: `PLUGIN_ROOT/server/hud.mcp.json`
+- Create: `PLUGIN_ROOT/hud.mcp.json`
 - Create: `PLUGIN_ROOT/server/hud-server.mjs`
 - Modify: `PLUGIN_ROOT/.minimax-plugin/plugin.json`
 - Test: `PLUGIN_ROOT/server/server.test.mjs`
@@ -555,7 +555,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
 
 - [ ] **Step 4: 写 MCP 声明并挂进清单**
 
-`PLUGIN_ROOT/server/hud.mcp.json`：
+`PLUGIN_ROOT/hud.mcp.json`（放在包根，args 指向 `./server/hud-server.mjs`）：
 
 ```json
 {
@@ -576,7 +576,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
 把 `PLUGIN_ROOT/.minimax-plugin/plugin.json` 的 `"mcpServers"` 改成：
 
 ```json
-  "mcpServers": ["server/hud.mcp.json"],
+  "mcpServers": ["hud.mcp.json"],
 ```
 
 - [ ] **Step 5: 跑测试确认通过**

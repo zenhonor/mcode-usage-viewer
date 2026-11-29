@@ -45,7 +45,7 @@ v1 只覆盖**本地桌面会话**。原因见第 3 节。
 ```
 hooks/register.tsx        状态条层 + 详情页
 hooks/state.ts            状态声明（数值快照、加载态、错误）
-server/hud.mcp.json       MCP server 声明（stdio, command: node）
+hud.mcp.json              MCP server 声明（放包根；args 指向 server/hud-server.mjs）
 server/hud-server.mjs     取数后端（纯 Node，零依赖）
 ```
 
