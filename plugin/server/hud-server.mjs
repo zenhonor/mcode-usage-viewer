@@ -49,12 +49,23 @@ async function callTool(name, args) {
     }
   }
   if (name === 'plan_quota') {
-    const config = readConfig();
+    // A config read failure is an `io` answer, not a JSON-RPC error: the hook can only
+    // branch on `{ok:false, reason}` and would otherwise label it `network`.
+    let config;
+    try {
+      config = readConfig();
+    } catch {
+      return text({ ok: false, reason: 'io' });
+    }
     return text(await fetchQuota({ key: config.subscriptionKey, region: config.region }));
   }
   if (name === 'get_config') {
-    const config = readConfig();
-    return text({ ok: true, hasKey: Boolean(config.subscriptionKey), keyHint: keyHint(config.subscriptionKey), region: config.region });
+    try {
+      const config = readConfig();
+      return text({ ok: true, hasKey: Boolean(config.subscriptionKey), keyHint: keyHint(config.subscriptionKey), region: config.region });
+    } catch {
+      return text({ ok: false, reason: 'io' });
+    }
   }
   if (name === 'set_config') {
     try {

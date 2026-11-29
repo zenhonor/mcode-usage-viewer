@@ -215,3 +215,24 @@ test('set_config reports an io failure instead of a JSON-RPC error', async () =>
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('get_config and plan_quota answer an unreadable config with the io shape', async () => {
+  const dataDir = freshConfigDir();
+  try {
+    // A file where the session-hud directory belongs does NOT make `readConfig` throw:
+    // `existsSync(config.json)` just returns false. A directory at the config path does:
+    // `existsSync` is true and `readFileSync` fails with EISDIR (not a SyntaxError).
+    mkdirSync(join(dataDir, 'v2', 'plugin-data', 'session-hud', 'config.json'), { recursive: true });
+    const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_config', arguments: {} } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'plan_quota', arguments: {} } },
+    ]);
+    const repliesById = byId(replies);
+    assert.deepEqual(toolPayload(repliesById.get(1)), { ok: false, reason: 'io' });
+    assert.deepEqual(toolPayload(repliesById.get(2)), { ok: false, reason: 'io' });
+    assert.equal(repliesById.get(1).result.isError, undefined);
+    assert.equal(repliesById.get(2).result.isError, undefined);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
