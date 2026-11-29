@@ -12,7 +12,7 @@ import {
   windowNeedsWarning,
   windowTagLabel,
 } from './format';
-import { hudAfterQuota, hudAfterStats, nextQuotaDelay } from './hud';
+import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult } from './hud';
 import { register } from './register';
 
 const totals = {
@@ -38,6 +38,9 @@ const quota = {
   ],
   fetchedAtMs: 1,
 };
+
+// v2 的失败结果也带 provider：详情页的卡片归属只看「最近一次结果」，不再看激活时的模型。
+const minimaxNoKey = { ok: false, reason: 'no-key', provider: 'minimax', label: 'MiniMax' };
 
 const openCodeQuota = {
   ok: true,
@@ -189,9 +192,46 @@ test('hudAfterQuota drops the stored quota when the key is cleared', () => {
   expect(kept.quota).toBe(quota);
 });
 
-test('nextQuotaDelay backs off and never backs off without a key', () => {
+test('hudAfterQuota drops another provider\'s windows instead of showing them', () => {
+  // provider 换了：上一家 provider 的窗口不能再挂在当前卡片上，哪怕这次只是临时失败。
+  const switched = hudAfterQuota(
+    { status: 'ok', totals, quota, note: '', quotaNote: '' },
+    { ok: false, reason: 'network', provider: 'custom_provider:zai', label: 'Zai GLM' },
+  );
+  expect(switched.quota).toBe(null);
+  expect(switched.quotaNote).toBe('network');
+
+  // 同一个 provider 的失败仍然保留上一次的数字。
+  const same = hudAfterQuota(
+    { status: 'ok', totals, quota, note: '', quotaNote: '' },
+    { ok: false, reason: 'network', provider: 'minimax', label: 'MiniMax' },
+  );
+  expect(same.quota).toBe(quota);
+
+  // 结果没带 provider（MCP 抛错）时不知道切没切，保守地保留。
+  const unknown = hudAfterQuota(
+    { status: 'ok', totals, quota, note: '', quotaNote: '' },
+    { ok: false, reason: 'network' },
+  );
+  expect(unknown.quota).toBe(quota);
+});
+
+test('providerFromResult reads the provider of a success or a failure result', () => {
+  expect(providerFromResult({ ok: true, provider: 'minimax' })).toBe('minimax');
+  expect(providerFromResult({ ok: false, reason: 'no-key', provider: 'custom_provider:zai' })).toBe(
+    'custom_provider:zai',
+  );
+  expect(providerFromResult({ ok: false, reason: 'no-provider', provider: '' })).toBe('');
+  expect(providerFromResult({ ok: false, reason: 'network' })).toBe('');
+  expect(providerFromResult(null)).toBe('');
+});
+
+test('nextQuotaDelay backs off and never backs off without a key or a provider', () => {
   expect(nextQuotaDelay(300_000, { ok: true })).toBe(300_000);
   expect(nextQuotaDelay(600_000, { ok: false, reason: 'no-key' })).toBe(600_000);
+  // 模型切换只体现在 provider 上：no-provider 也必须下一拍就重查，不能退避到半小时。
+  expect(nextQuotaDelay(600_000, { ok: false, reason: 'no-provider' })).toBe(600_000);
+  expect(nextQuotaDelay(1_800_000, { ok: false, reason: 'no-provider' })).toBe(1_800_000);
   expect(nextQuotaDelay(300_000, { ok: false, reason: 'network' })).toBe(600_000);
   expect(nextQuotaDelay(600_000, { ok: false, reason: 'network' })).toBe(1_200_000);
   expect(nextQuotaDelay(1_200_000, { ok: false, reason: 'network' })).toBe(1_800_000);
@@ -224,7 +264,7 @@ const reply = (payload: unknown): McpResult => ({
 
 const noKeyFake = async (server: string, tool: string) => {
   if (tool === 'session_stats') return reply({ ok: true, ...totals });
-  if (tool === 'provider_quota') return reply({ ok: false, reason: 'no-key' });
+  if (tool === 'provider_quota') return reply(minimaxNoKey);
   return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
 };
 
@@ -234,13 +274,12 @@ test('pane shows session groups and the quota form when no key is set', async ()
     site: 'pane',
     id: 'session-hud',
     state: {
-      hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' },
+      hud: { status: 'ok', totals, quota: null, note: '' },
       keyInput: '',
-      provider: 'minimax',
     },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
-      if (tool === 'provider_quota') return reply({ ok: false, reason: 'no-key' });
+      if (tool === 'provider_quota') return reply(minimaxNoKey);
       return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
     },
   });
@@ -257,7 +296,7 @@ test('pane shows the masked key hint and hides the setup form when a key exists'
     register,
     site: 'pane',
     id: 'session-hud',
-    state: { hud: { status: 'ok', totals, quota, note: '' }, provider: 'minimax' },
+    state: { hud: { status: 'ok', totals, quota: null, note: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
       if (tool === 'provider_quota') return reply(quota);
@@ -277,10 +316,10 @@ test('pane renders the stats error sentence and a retry instead of throwing', as
     register,
     site: 'pane',
     id: 'session-hud',
-    state: { hud: { status: 'failed', totals: null, quota: null, note: 'db-missing' }, provider: 'minimax' },
+    state: { hud: { status: 'failed', totals: null, quota: null, note: 'db-missing' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: false, reason: 'db-missing' });
-      if (tool === 'provider_quota') return reply({ ok: false, reason: 'no-key' });
+      if (tool === 'provider_quota') return reply(minimaxNoKey);
       return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
     },
   });
@@ -295,13 +334,13 @@ test('the pane retry reloads stats after a failed read', async () => {
     register,
     site: 'pane',
     id: 'session-hud',
-    state: { hud: { status: 'failed', totals: null, quota: null, note: 'db-busy' }, provider: 'minimax' },
+    state: { hud: { status: 'failed', totals: null, quota: null, note: 'db-busy' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') {
         statsCalls += 1;
         return statsCalls === 1 ? reply({ ok: false, reason: 'db-busy' }) : reply({ ok: true, ...totals });
       }
-      if (tool === 'provider_quota') return reply({ ok: false, reason: 'no-key' });
+      if (tool === 'provider_quota') return reply(minimaxNoKey);
       return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
     },
   });
@@ -320,32 +359,31 @@ test('typing a draft and saving trims it, stores the hint and refreshes the quot
     site: 'pane',
     id: 'session-hud',
     state: {
-      hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' },
-      provider: 'minimax',
+      hud: { status: 'ok', totals, quota: null, note: '' },
     },
     mcp: async (server, tool, args) => {
       calls.push({ tool, args });
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
       if (tool === 'provider_quota') {
         const saved = calls.some((call) => call.tool === 'set_config');
-        return saved ? reply(quota) : reply({ ok: false, reason: 'no-key' });
+        return saved ? reply(quota) : reply(minimaxNoKey);
       }
-      if (tool === 'set_config') return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…MNOP', region: 'cn' });
+      if (tool === 'set_config') return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…QRST', region: 'cn' });
       return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
     },
   });
 
   // 打字必须走渲染出来的 Input：`session.start` 会清空跨激活残留的草稿，播种会被它抹掉。
-  await press(site, { type: 'Input' }, '  sk-cp-ABCDEFGHIJKLMNOP  ');
-  expect(site.state().keyInput).toBe('  sk-cp-ABCDEFGHIJKLMNOP  ');
+  await press(site, { type: 'Input' }, '  sk-cp-ABCDEFGHIJKLMNOPQRST  ');
+  expect(site.state().keyInput).toBe('  sk-cp-ABCDEFGHIJKLMNOPQRST  ');
 
   await press(site, { label: '保存' });
 
   expect(calls.filter((call) => call.tool === 'set_config').map((call) => call.args)).toEqual([
-    { subscriptionKey: 'sk-cp-ABCDEFGHIJKLMNOP' },
+    { subscriptionKey: 'sk-cp-ABCDEFGHIJKLMNOPQRST' },
   ]);
   expect(site.state().keyInput).toBe('');
-  expect(site.state().keyHint).toBe('sk-cp-…MNOP');
+  expect(site.state().keyHint).toBe('sk-cp-…QRST');
   expect(calls.filter((call) => call.tool === 'provider_quota').length).toBe(2);
   expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
     '已保存，额度已刷新',
@@ -358,12 +396,11 @@ test('a rejected save keeps the drafted key and toasts a short failure', async (
     site: 'pane',
     id: 'session-hud',
     state: {
-      hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' },
-      provider: 'minimax',
+      hud: { status: 'ok', totals, quota: null, note: '' },
     },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
-      if (tool === 'provider_quota') return reply({ ok: false, reason: 'no-key' });
+      if (tool === 'provider_quota') return reply(minimaxNoKey);
       if (tool === 'set_config') return reply({ ok: false, reason: 'io' });
       return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
     },
@@ -379,6 +416,33 @@ test('a rejected save keeps the drafted key and toasts a short failure', async (
   ]);
 });
 
+test('a foreign key is rejected with its own toast and the draft stays editable', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: {
+      hud: { status: 'ok', totals, quota: null, note: '' },
+    },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(minimaxNoKey);
+      if (tool === 'set_config') return reply({ ok: false, reason: 'not-minimax' });
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+
+  await press(site, { type: 'Input' }, 'oc_sk_test_0000000000000000');
+  await press(site, { label: '保存' });
+
+  // 服务器拒收，草稿必须留在输入框里，否则用户得重新粘贴。
+  expect(site.state().keyInput).toBe('oc_sk_test_0000000000000000');
+  expect(site.state().keyHint).toBe('');
+  expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
+    '这不是 MiniMax 订阅 Key，应以 sk- 开头',
+  ]);
+});
+
 test('an empty draft toasts instead of calling set_config', async () => {
   const calls: string[] = [];
   const site = await mount({
@@ -386,9 +450,8 @@ test('an empty draft toasts instead of calling set_config', async () => {
     site: 'pane',
     id: 'session-hud',
     state: {
-      hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' },
+      hud: { status: 'ok', totals, quota: null, note: '' },
       keyInput: '',
-      provider: 'minimax',
     },
     mcp: async (server, tool) => {
       calls.push(tool);
@@ -409,10 +472,10 @@ test('pane offers the key form again when the stored key is rejected', async () 
     register,
     site: 'pane',
     id: 'session-hud',
-    state: { hud: { status: 'ok', totals, quota, note: '' }, provider: 'minimax' },
+    state: { hud: { status: 'ok', totals, quota: null, note: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
-      if (tool === 'provider_quota') return reply({ ok: false, reason: 'unauthorized' });
+      if (tool === 'provider_quota') return reply({ ok: false, reason: 'unauthorized', provider: 'minimax', label: 'MiniMax' });
       return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
     },
   });
@@ -430,10 +493,10 @@ test('pane reopens the key form when the key was cleared outside the pane', asyn
     register,
     site: 'pane',
     id: 'session-hud',
-    state: { hud: { status: 'ok', totals, quota, note: '' }, provider: 'minimax' },
+    state: { hud: { status: 'ok', totals, quota: null, note: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
-      if (tool === 'provider_quota') return reply({ ok: false, reason: 'no-key' });
+      if (tool === 'provider_quota') return reply(minimaxNoKey);
       // 掩码提示可能还停在旧 Key 上：额度说「没有 Key」时必须优先暴露表单。
       return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
     },
@@ -455,7 +518,9 @@ test('an unauthorized key replaces the last good percentages with a danger marke
     state: { hud: { status: 'ok', totals, quota, note: '', quotaNote: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
-      if (tool === 'provider_quota') return reply({ ok: false, reason: 'unauthorized' });
+      if (tool === 'provider_quota') {
+        return reply({ ok: false, reason: 'unauthorized', provider: 'minimax', label: 'MiniMax' });
+      }
       return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
     },
   });
@@ -472,7 +537,7 @@ test('a quota refresh failure keeps the percentages and marks them expired', asy
       state: { hud: { status: 'ok', totals, quota, note: '', quotaNote: '' } },
       mcp: async (server, tool) => {
         if (tool === 'session_stats') return reply({ ok: true, ...totals });
-        if (tool === 'provider_quota') return reply({ ok: false, reason });
+        if (tool === 'provider_quota') return reply({ ok: false, reason, provider: 'minimax', label: 'MiniMax' });
         return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
       },
     });
@@ -490,7 +555,7 @@ test('a quota failure with no last good value draws no freshness marker', async 
     state: { hud: { status: 'ok', totals, quota: null, note: '', quotaNote: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
-      if (tool === 'provider_quota') return reply({ ok: false, reason: 'network' });
+      if (tool === 'provider_quota') return reply({ ok: false, reason: 'network', provider: 'minimax', label: 'MiniMax' });
       return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
     },
   });
@@ -539,7 +604,7 @@ test('pane draws both reset countdowns and the last-query clock', async () => {
     register,
     site: 'pane',
     id: 'session-hud',
-    state: { hud: { status: 'ok', totals, quota: futureQuota, note: '' }, provider: 'minimax' },
+    state: { hud: { status: 'ok', totals, quota: null, note: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
       if (tool === 'provider_quota') return reply(futureQuota);
@@ -573,7 +638,8 @@ test('the band shows only the first two windows of a three-window provider', asy
 test('no-provider hides the quota section in the band and the pane', async () => {
   const fake = async (server: string, tool: string) => {
     if (tool === 'session_stats') return reply({ ok: true, ...totals });
-    if (tool === 'provider_quota') return reply({ ok: false, reason: 'no-provider' });
+    // 未注册的 provider 也带着自己的标识：它不是 MiniMax，所以连 Key 表单都不能出现。
+    if (tool === 'provider_quota') return reply({ ok: false, reason: 'no-provider', provider: 'anthropic', label: '' });
     return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
   };
 
@@ -591,7 +657,7 @@ test('no-provider hides the quota section in the band and the pane', async () =>
     register,
     site: 'pane',
     id: 'session-hud',
-    state: { hud: { status: 'ok', totals, quota, note: '', quotaNote: '' }, provider: 'minimax' },
+    state: { hud: { status: 'ok', totals, quota, note: '', quotaNote: '' } },
     mcp: fake,
   });
   expect(find(pane, { text: '会话状态' })).toBeDefined();
@@ -609,7 +675,6 @@ test('a zai result renders the provider, the plan and the tool window in the pan
     id: 'session-hud',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
-      provider: 'custom_provider:zai',
     },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
@@ -633,11 +698,13 @@ test('a non-minimax provider without a key shows the hint sentence and no input'
     id: 'session-hud',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
-      provider: 'custom_provider:zai',
     },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
-      if (tool === 'provider_quota') return reply({ ok: false, reason: 'no-key' });
+      if (tool === 'provider_quota') {
+        // 「没有 Key」也带着 provider：卡片归属只看这条结果，不看激活时的模型。
+        return reply({ ok: false, reason: 'no-key', provider: 'custom_provider:zai', label: 'Zai GLM' });
+      }
       // 即使存过 MiniMax 的 Key，也不能在 zai 的卡片里回显或露出表单。
       return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
     },
@@ -647,4 +714,80 @@ test('a non-minimax provider without a key shows the hint sentence and no input'
   expect(find(site, { label: '保存' })).toBe(undefined);
   expect(find(site, { text: /未配置订阅 Key/ })).toBe(undefined);
   expect(find(site, { text: /Key 已配置/ })).toBe(undefined);
+});
+
+// MF4：卡片归属只认「最近一次 provider_quota 结果」。`state.provider` 曾在激活时只写一次，
+// 会话中途换 provider 后表单就开在了别人的卡片上（也正是那把跨 provider 的 Key 的来路）。
+
+test('a stale seeded provider cannot open the MiniMax form on another card', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: {
+      hud: { status: 'ok', totals, quota: null, note: '' },
+      // 上一次绘制留下的 provider；最近一次结果已经换到 OpenCode。
+      provider: 'minimax',
+    },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') {
+        return reply({ ok: false, reason: 'no-key', provider: 'custom_provider:opencode-go', label: 'OpenCode Go' });
+      }
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+  expect(find(site, { type: 'Input' })).toBe(undefined);
+  expect(find(site, { label: '保存' })).toBe(undefined);
+  expect(find(site, { text: '未在 app 配置中找到该 provider 的 Key。' })).toBeDefined();
+});
+
+test('a switch to MiniMax brings the key form back', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: {
+      hud: { status: 'ok', totals, quota: null, note: '' },
+      // 上一次绘制还是 OpenCode；最近一次结果是 MiniMax 且没有 Key。
+      provider: 'custom_provider:opencode-go',
+    },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(minimaxNoKey);
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+  expect(find(site, { type: 'Input' })).toBeDefined();
+  expect(find(site, { label: '保存' })).toBeDefined();
+  expect(find(site, { text: '未配置订阅 Key，额度不可查。' })).toBeDefined();
+});
+
+test('a provider switch on refresh retargets the card', async () => {
+  let quotaCalls = 0;
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: { hud: { status: 'ok', totals, quota: null, note: '' } },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') {
+        quotaCalls += 1;
+        return quotaCalls === 1 ? reply(minimaxNoKey) : reply(openCodeQuota);
+      }
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+
+  // 第一帧：MiniMax 没有 Key，表单在场。
+  expect(find(site, { type: 'Input' })).toBeDefined();
+  await press(site, { label: '刷新' });
+
+  // 刷新时模型已经换成 OpenCode：表单收起，卡片换成 OpenCode 的窗口。
+  expect(quotaCalls).toBe(2);
+  expect(site.state().provider).toBe('custom_provider:opencode-go');
+  expect(find(site, { type: 'Input' })).toBe(undefined);
+  expect(find(site, { text: 'OpenCode Go' })).toBeDefined();
+  expect(find(site, { text: /5 小时剩余 91%/ })).toBeDefined();
 });

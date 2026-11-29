@@ -37,12 +37,25 @@ export function hudAfterQuota(hud: HudState, data: any): any {
   if (data?.ok) return { ...hud, quota: data, quotaNote: '' };
   // 清空 Key 意味着「已经没有额度」，不是「上次的值过期了」：直接丢掉旧对象。
   if (data?.reason === 'no-key') return { ...hud, quota: null, quotaNote: 'no-key' };
+  // provider 换了以后，上一次成功的窗口属于上一家 provider，不能再挂在当前卡片上。
+  const nextProvider = providerFromResult(data);
+  const lastProvider = typeof hud.quota?.provider === 'string' ? hud.quota.provider : '';
+  if (nextProvider && lastProvider && nextProvider !== lastProvider) {
+    return { ...hud, quota: null, quotaNote: String(data?.reason ?? 'network') };
+  }
   // 临时故障才保留上一次成功的额度，只记下原因，避免数字闪成 0 或消失。
   return { ...hud, quota: hud.quota, quotaNote: String(data?.reason ?? 'network') };
 }
 
+// 最近一次 `provider_quota` 结果自带的 provider。成功和失败都会带，所以它是详情页判断
+// 「显示哪张卡片」的唯一实时来源；结果没带（MCP 抛错）时由调用方回落到模型推导值。
+export function providerFromResult(data: any): string {
+  return typeof data?.provider === 'string' ? data.provider : '';
+}
+
 export function nextQuotaDelay(delayMs: number, data: any): number {
   if (data?.ok) return 300_000;
-  if (data?.reason === 'no-key') return delayMs;
+  // 没有 Key / 没有 provider 都不是「服务端有问题」：不退避，下一拍就能跟上模型切换。
+  if (data?.reason === 'no-key' || data?.reason === 'no-provider') return delayMs;
   return Math.min(delayMs * 2, 1_800_000);
 }

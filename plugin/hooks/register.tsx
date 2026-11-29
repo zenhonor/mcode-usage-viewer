@@ -12,7 +12,7 @@ import {
   windowNeedsWarning,
   windowTagLabel,
 } from './format';
-import { hudAfterQuota, hudAfterStats, nextQuotaDelay } from './hud';
+import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult } from './hud';
 import type { HudState, Totals } from './hud';
 
 export { state } from './state';
@@ -60,6 +60,12 @@ function providerIdOf(model: string): string {
   return slash > 0 ? model.slice(0, slash).trim() : '';
 }
 
+// 卡片归属的 provider 来自最近一次 `provider_quota` 结果（成功或失败都带），
+// 只有结果没带（MCP 调用抛错）时才回落到当前模型。
+function providerOfResult(data: any, model: string): string {
+  return providerFromResult(data) || providerIdOf(model);
+}
+
 let quotaDelayMs = 300_000;
 let nextQuotaAt = 0;
 
@@ -75,12 +81,10 @@ export const register: Register = (on) => {
       // A failed clear must not block activation.
     }
 
-    // 详情页只能从 state 里认 provider；只在还没有值时写入，保留已存的（也是测试的播种点）。
+    // 详情页只能从 state 里认 provider；激活时先按模型写一次，之后每次额度查询都会覆盖它。
     try {
       const fromModel = providerIdOf(ctx.session.model);
-      if (fromModel && !String(ctx.state.get('provider') ?? '')) {
-        await ctx.state.set('provider', fromModel);
-      }
+      if (fromModel) await ctx.state.set('provider', fromModel);
     } catch {
       // Keep the previous provider; a successful quota payload still carries one.
     }
@@ -98,10 +102,12 @@ export const register: Register = (on) => {
       const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
       const hud = ctx.state.get('hud') as HudState;
       await ctx.state.set('hud', hudAfterQuota(hud, data));
+      await ctx.state.set('provider', providerOfResult(data, ctx.session.model));
       quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
     } catch {
       const hud = ctx.state.get('hud') as HudState;
       await ctx.state.set('hud', hudAfterQuota(hud, { ok: false, reason: 'network' }));
+      await ctx.state.set('provider', providerIdOf(ctx.session.model));
       quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
     }
 
@@ -127,10 +133,12 @@ export const register: Register = (on) => {
         const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
         const hud = ctx.state.get('hud') as HudState;
         await ctx.state.set('hud', hudAfterQuota(hud, data));
+        await ctx.state.set('provider', providerOfResult(data, ctx.session.model));
         quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
       } catch {
         const hud = ctx.state.get('hud') as HudState;
         await ctx.state.set('hud', hudAfterQuota(hud, { ok: false, reason: 'network' }));
+        await ctx.state.set('provider', providerIdOf(ctx.session.model));
         quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
       }
       nextQuotaAt = ctx.clock.now() + quotaDelayMs;
@@ -157,7 +165,8 @@ export const register: Register = (on) => {
     // 倒计时需要一个「现在」；`clock.now()` 是绘图里允许的纯读取。
     const nowMs = ctx.clock.now();
     const keyHint = ctx.state.get('keyHint');
-    // 当前 provider：state 是权威（激活时由 model 算得），成功结果里的 provider 只是兜底。
+    // 当前 provider：每次额度查询都会把结果里的 provider 写回来，所以这里是「最近一次结果」。
+    // 成功的 quota 对象只作为显示兜底（激活后第一帧或状态还没写入时）。
     const provider = String(ctx.state.get('provider') || quota?.provider || '');
     // Key 表单只配置 MiniMax 的订阅 Key；provider 未知时沿用 v1 的 MiniMax 兜底。
     const isMinimax = provider === 'minimax' || provider === '';
@@ -309,11 +318,13 @@ export const register: Register = (on) => {
               const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
               const nextHud = ctx.state.get('hud') as HudState;
               await ctx.state.set('hud', hudAfterQuota(nextHud, data));
+              await ctx.state.set('provider', providerOfResult(data, ctx.session.model));
               quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
               nextQuotaAt = ctx.clock.now() + quotaDelayMs;
             } catch {
               const nextHud = ctx.state.get('hud') as HudState;
               await ctx.state.set('hud', hudAfterQuota(nextHud, { ok: false, reason: 'network' }));
+              await ctx.state.set('provider', providerIdOf(ctx.session.model));
               quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
               nextQuotaAt = ctx.clock.now() + quotaDelayMs;
             }
@@ -356,16 +367,23 @@ export const register: Register = (on) => {
             }
             let saved = false;
             let hint = '';
+            let failure = '';
             try {
               // 省略 region：服务器保留已存的区域，不会把 global 用户改回 cn。
               const data = payloadOf(await ctx.mcp.call('hud', 'set_config', { subscriptionKey: draft }));
               saved = Boolean(data?.ok);
               hint = String(data?.keyHint ?? '');
+              failure = String(data?.reason ?? '');
             } catch {
               saved = false;
             }
             if (!saved) {
-              await ctx.ui.toast('保存失败，请检查 Key 或稍后重试');
+              // 服务器拒收非 MiniMax 形状的 Key；草稿原样留在输入框里供用户改。
+              await ctx.ui.toast(
+                failure === 'not-minimax'
+                  ? '这不是 MiniMax 订阅 Key，应以 sk- 开头'
+                  : '保存失败，请检查 Key 或稍后重试',
+              );
               return;
             }
             // Key 已经落盘：之后的 state 写入失败只影响本页提示，不能把结果报成保存失败。
@@ -379,12 +397,14 @@ export const register: Register = (on) => {
               const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
               const nextHud = ctx.state.get('hud') as HudState;
               await ctx.state.set('hud', hudAfterQuota(nextHud, data));
+              await ctx.state.set('provider', providerOfResult(data, ctx.session.model));
               quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
               nextQuotaAt = ctx.clock.now() + quotaDelayMs;
               await ctx.ui.toast('已保存，额度已刷新');
             } catch {
               const nextHud = ctx.state.get('hud') as HudState;
               await ctx.state.set('hud', hudAfterQuota(nextHud, { ok: false, reason: 'network' }));
+              await ctx.state.set('provider', providerIdOf(ctx.session.model));
               quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
               nextQuotaAt = ctx.clock.now() + quotaDelayMs;
               await ctx.ui.toast('已保存，额度查询失败，稍后自动重试');
@@ -424,11 +444,13 @@ export const register: Register = (on) => {
             const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
             const nextHud = ctx.state.get('hud') as HudState;
             await ctx.state.set('hud', hudAfterQuota(nextHud, data));
+            await ctx.state.set('provider', providerOfResult(data, ctx.session.model));
             quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
             nextQuotaAt = ctx.clock.now() + quotaDelayMs;
           } catch {
             const nextHud = ctx.state.get('hud') as HudState;
             await ctx.state.set('hud', hudAfterQuota(nextHud, { ok: false, reason: 'network' }));
+            await ctx.state.set('provider', providerIdOf(ctx.session.model));
             quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
             nextQuotaAt = ctx.clock.now() + quotaDelayMs;
           }
