@@ -472,13 +472,16 @@ test('pane offers the key form again when the stored key is rejected', async () 
     register,
     site: 'pane',
     id: 'session-hud',
-    state: { hud: { status: 'ok', totals, quota: null, note: '' } },
+    // 种下上一次成功的额度：unauthorized 只是「不能再展示」，不是「没有额度」。
+    state: { hud: { status: 'ok', totals, quota, note: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      // 与服务端一致：每个失败结果都带着自己的 provider，卡片归属只看这条结果。
       if (tool === 'provider_quota') return reply({ ok: false, reason: 'unauthorized', provider: 'minimax', label: 'MiniMax' });
       return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
     },
   });
+  expect(site.state().provider).toBe('minimax');
   expect(find(site, { text: /订阅 Key 无效或已过期/ })).toBeDefined();
   expect(find(site, { text: 'Key 无效' })).toBeDefined();
   expect(find(site, { type: 'Input' })).toBeDefined();
