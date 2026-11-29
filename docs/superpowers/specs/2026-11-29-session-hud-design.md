@@ -1,0 +1,248 @@
+# 会话状态条（session-hud）设计
+
+日期：2026-11-29
+状态：待评审
+
+## 1. 背景
+
+MiniMax Code 在输入框上方有一行内置控件，显示缓存命中率与上下文占用。它不可配置，也没有扩展点。用户想要的是它没有的数据：**本会话的逐轮用量（缓存 / 非缓存输入、输出、综合 TPS）** 与 **MiniMax 套餐的 5 小时 / 周额度**。
+
+平台的扩展只能绘制两个位置：`above-prompt`（输入框上方的一层状态条）与 `pane`（会话侧栏的一个页签）。无法修改或隐藏内置控件。
+
+v1 只覆盖**本地桌面会话**。原因见第 3 节。
+
+## 2. 目标与非目标
+
+**目标**
+
+1. 本地会话输入框上方多出一行：缓存命中率、综合 t/s、本会话累计输入 / 输出、套餐 5h / 周剩余。
+2. 点这一行右侧的「详情」打开一个侧栏页签：逐轮明细、额度重置倒计时、订阅 Key 设置。
+3. 数字与已安装的 `mcode-usage-monitor` 看板口径一致，允许四舍五入差。
+
+**非目标**
+
+- SSH / Web / Mini Chat / Remote Control 会话：平台不渲染任何扩展 UI，v1 不覆盖。
+- 上下文占用百分比与六段构成：内置控件已有，不重复。
+- 套餐挡位名称（Go / Explore / Build）：`token_plan/remains` 不返回，不做推断。
+- 修改、隐藏、替换内置控件。
+- 跨会话或历史维度的统计：那是看板的职责。
+
+## 3. 平台约束（事实，非选择）
+
+| 约束 | 影响 |
+| --- | --- |
+| 只有 `above-prompt` 与 `pane` 两个 site | 没有别的落点，也不能改内置 UI |
+| `above-prompt` 在 Mini Chat / Home / Web / SSH / Remote Control 会话**从不渲染**；`pane` 只在本地桌面会话出现 | 决定了 v1 的范围 |
+| 插件运行时没有 DOM、Node API、网络、`setTimeout` | 一切外部数据必须经 `ctx.mcp.call` 走自带 MCP server |
+| 绘图必须是纯读取，只能读 `ctx.state` / `ctx.store` | 取数发生在 hook 里，绘图只读结果 |
+| 状态条每个插件最多两行、三个按钮、只用 `sm` 文本、不允许实心彩色按钮 | 决定了「一行四个数字 + 一个按钮」的形状 |
+| 状态一律用 `Tag` 表达，不给 `Text` 上色 | 达标 / 告警都用 Tag tone |
+
+## 4. 架构
+
+一个插件包，三部分：
+
+```
+hooks/register.tsx        状态条层 + 详情页
+hooks/state.ts            状态声明（数值快照、加载态、错误）
+server/hud.mcp.json       MCP server 声明（stdio, command: node）
+server/hud-server.mjs     取数后端（纯 Node，零依赖）
+```
+
+数据流：
+
+```
+turn.complete ──► refreshStats() ──► ctx.mcp.call('hud','session_stats',{sessionId})
+                                            │
+                                   hud-server.mjs
+                                            │  sqlite 只读快照（backup → 内存/临时库）
+                                            ▼
+                        runtime-state.sqlite  (local_runtime_message_rows.data_json)
+
+ctx.clock.every(5min) ──► refreshQuota() ──► ctx.mcp.call('hud','plan_quota')
+                                            │
+                                            ▼
+                        GET https://api.minimaxi.com/v1/token_plan/remains
+                            Authorization: Bearer <sk-cp-...>
+
+写 ctx.state ──► 触发重绘 ──► 绘图只读 state
+```
+
+职责边界：`hud-server.mjs` 是唯一碰文件与网络的地方；`register.tsx` 不理解 SQL，只消费结构化数字；`state.ts` 只描述形状。
+
+**为什么不复用看板的进程**：`mcode-usage-monitor` 是另一个插件的私有 Python 实现，依赖它等于依赖「那个插件已安装 + 机器有 Python 3」，卸载即失效；它每次调用起新进程（几十到几百毫秒），跟不上逐轮刷新；它的 HTTP 服务只在页面打开时存活，端口由 Host 动态分配。因此**复用口径与 SQL 思路，不复用运行时**。
+
+## 5. 数据契约
+
+### 5.1 MCP 工具：`session_stats`
+
+入参：`{ sessionId: string }`
+
+出参（成功）：
+
+```json
+{
+  "ok": true,
+  "sessionId": "mvs_...",
+  "model": "deepseek-v4.1-flash",
+  "turns": 12,
+  "input": 24428,
+  "cacheRead": 88192,
+  "output": 1204,
+  "hitRate": 78.3,
+  "tps": 12.4,
+  "durationMs": 97000,
+  "lastTurn": { "input": 24428, "cacheRead": 3456, "output": 58, "tps": 6.9, "atMs": 1795957238729 },
+  "recent": [
+    { "atMs": 1795957238729, "input": 24428, "cacheRead": 3456, "output": 58, "tps": 6.9 }
+  ]
+}
+```
+
+`recent` 最多 5 条，按时间倒序，供详情页「最近 5 轮」使用。`tps` 在 `Σ request_duration_ms` 为 0 或缺字段时为 `null`（不是 0）。
+
+出参（失败）：`{ "ok": false, "reason": "db-missing" | "db-busy" | "parse" | "unsupported-runtime" }`
+
+计算口径（与看板一致）：
+
+| 量 | 公式 |
+| --- | --- |
+| 非缓存输入 | `Σ json_extract(data_json,'$.usage.input_tokens')` |
+| 缓存读 | `Σ json_extract(data_json,'$.usage.cache_read')`（缺字段按 0） |
+| 输出 | `Σ json_extract(data_json,'$.usage.output_tokens')` |
+| 缓存命中率 | `cacheRead / (cacheRead + input) × 100`；当 `input > 0` 时封顶 99.99（防止四舍五入成 100%） |
+| 综合 t/s | `Σ output / (Σ request_duration_ms / 1000)`；**包含 prefill**，与看板同一口径 |
+| 去重 | 按 `msg_id` 去重（会话重建会把历史复制进新会话） |
+
+数据源：`<dataDir>/v2/sqlite/runtime-state.sqlite` 的 `local_runtime_message_rows`，只取 `json_extract(data_json,'$.usage') IS NOT NULL` 的行，按 `session_id` 过滤。`dataDir` = `MINIMAX_DATA_DIR` 或 `~/.minimax`。
+
+读取方式：优先用只读连接（`new DatabaseSync(path, { readOnly: true })`，已在本机对运行中的 WAL 库实测通过，不阻塞写入）；打开或查询失败再回退到「复制 `.sqlite` + `-wal` + `-shm` 到临时目录后打开」。**绝不直接写库、绝不在主库上加写锁**。
+
+### 5.2 MCP 工具：`plan_quota`
+
+入参：`{}`
+
+出参：
+
+```json
+{
+  "ok": true,
+  "fiveHour": { "remainingPercent": 62, "resetAtMs": 1795960000000 },
+  "weekly": { "remainingPercent": 83, "resetAtMs": 1796400000000 },
+  "fetchedAtMs": 1795959000000,
+  "endpoint": "cn"
+}
+```
+
+失败：`{ "ok": false, "reason": "no-key" | "unauthorized" | "network" | "parse" }`
+
+实现：`GET {cn: https://api.minimaxi.com, global: https://api.minimax.io}/v1/token_plan/remains`，Header `Authorization: Bearer <key>`。优先读 `model_remains[0]` 的 `current_interval_remaining_percent` / `current_weekly_remaining_percent` / `*_end_time`；字段缺失时回退 `data.*`，再回退按 `used/total` 自算。
+
+**未验证**：以上字段名来自公开文档与第三方客户端，尚未用真实订阅 Key 打通；实现必须先按真实响应打印一次原始 JSON 再定稿解析。
+
+### 5.3 MCP 工具：`get_config` / `set_config`
+
+- `set_config({ subscriptionKey?, region? })` → `{ ok: true, hasKey: true, region: "cn" }`
+- `get_config({})` → `{ ok: true, hasKey: true, region: "cn", keyHint: "sk-cp-…4f2a" }`
+
+**Key 永不回显、永不进日志**，只回 `hasKey` 与末四位。
+
+配置文件：`<dataDir>/v2/plugin-data/session-hud/config.json`，属主可读。放在插件数据目录而非插件安装目录，因为安装目录在升级/预览切换时会被替换。
+
+## 6. UI 规格
+
+### 6.1 状态条
+
+单个 `Box({ direction: 'row', wrap: true, gap: '2', align: 'center' })`：
+
+```
+[缓存 78%]  [12.4 t/s]  [入 1.24M · 出 45.2k]  [5h 62% · 周 83%]     ⟨详情⟩
+```
+
+- 前四个是 `Tag`（无 tone，中性标签）；「详情」是 `Button({ variant: 'plain', icon: 'chart' })`。
+- 「入」= 总量 = 非缓存输入 + 缓存读，与「出」同一量级比较；两者的拆分只在详情页出现。
+- 数字格式：token 用 `1.24M` / `45.2k` / `980`；t/s 一位小数；百分比整数。
+- 阈值：命中率 < 30% → `Tag(tone:'warning')`；任一额度 < 10% → 该项 `Tag(tone:'warning')`。其余保持中性。
+- 未配置订阅 Key 时，**额度这一段整块不渲染**（不是显示 `—` 或 `0%`），因为当前默认模型是 custom provider，显示额度反而误导。
+
+状态由 `ctx.state` 的一个 `status` 字段驱动，分支互斥：
+
+| `status` | 含义 | 绘制 |
+| --- | --- | --- |
+| `idle` | 从未取过数（刚激活） | 不画任何数字，**只保留「详情」按钮**，否则新会话里没有入口去配置 Key |
+| `ok` | 有有效数据 | 如上 |
+| `stale` | 曾经成功，本次失败 | 保留上次数值，末尾追加 `Tag('过期')` |
+| `failed` | 尝试过但从未成功 | 只画一个 `Tag('—')` + 详情按钮 |
+
+边界：新会话首轮之前 `turns === 0`，一律按 `idle` 处理，避免画出一排 `0` 噪声。
+
+`await next()` 必须是最后一个子节点，保证其他插件继续绘制。
+
+### 6.2 详情页（`pane`，id `session-hud`）
+
+只在点「详情」时打开，不做常驻。骨架按官方规范：标题 → 一行描述 → 分组卡片。
+
+1. **会话用量**：模型 / provider、轮次数、输入总量（其中缓存 X + 非缓存 Y）、输出、命中率、综合 t/s、累计整轮耗时。
+2. **套餐额度**：5 小时与周各一行「剩余百分比 + 重置倒计时」；底部一行「最近查询 HH:MM」与一个刷新按钮。未配置 Key 时改为一句说明 + 一个 `Input`（label「订阅 Key」）+ 保存按钮。
+3. **最近 5 轮**：时间 / 输入 / 缓存 / 输出 / t/s，逐行。
+
+加载态用 `Spinner`，空态与错误态按官方规范给一句话 + 一个可执行的按钮。
+
+## 7. 刷新策略
+
+| 触发 | 动作 | 说明 |
+| --- | --- | --- |
+| `turn.complete` | `session_stats` | 每轮一次；server 内部 500ms 节流合并抖动 |
+| `ctx.clock.every(5min)` | `plan_quota` | 额度变化慢，避免白耗请求配额 |
+| 详情页「刷新」 | 两者立即执行 | 用户显式动作，忽略节流 |
+| 保存 Key 后 | `plan_quota` 立即一次 | 给即时反馈 |
+
+失败退避：额度查询失败后 5 → 10 → 20 分钟，上限 30 分钟；成功后回到 5 分钟。会话统计失败不退避（下一轮自然重试）。
+
+## 8. 错误与降级
+
+| 场景 | 行为 |
+| --- | --- |
+| 数据库不存在 | 状态条只显示 `—`；详情页说明「本机还没有运行时数据」 |
+| 数据库被占 / backup 失败 | 回退复制快照；仍失败则标记过期，下一轮重试 |
+| `node:sqlite` 不可用（Node < 22.5） | `session_stats` 返回 `{ok:false,reason:'unsupported-runtime'}`；状态条显示 `—`，详情页给一句明确原因 |
+| 未配置订阅 Key | 隐藏额度段，其余正常 |
+| Key 无效 (401) | 额度段显示 `Tag('Key 失效', danger)`，详情页给重试入口 |
+| 网络失败 | 保留上次额度，过期标记；按退避重试 |
+| MCP 调用抛错 | 捕获，不冒泡到绘图；保留上次状态 |
+
+任何情况下状态条都不能崩、不能闪烁、不能把消息框顶下去。
+
+## 9. 安全与隐私
+
+- 订阅 Key 只写入 `<dataDir>/v2/plugin-data/session-hud/config.json`，不回显、不进日志、不进 `ctx.state`、不进会话正文。
+- 只向 `api.minimaxi.com` / `api.minimax.io` 发送 `Authorization` 头。
+- 数据库一律只读快照，不写、不加写锁。
+- MCP server 只暴露上面四个工具，不接受任意 SQL 或任意 URL。
+
+## 10. 测试
+
+- `hooks/register.test.tsx`（`mount({ site:'above-prompt' })`）：
+  - 无数据时不渲染可见元素；
+  - 有数据时出现四个 Tag 与详情按钮；
+  - 无 Key 时不出现额度 Tag；
+  - 命中率 < 30% 与额度 < 10% 时切到 warning tone；
+  - 失败后保留旧值并出现「过期」。
+- `server/hud-server.test.mjs`（`node --test`）：
+  - 用构造的 fixture 库验证求和、命中率封顶、按 msg_id 去重、缺 `cache_read` 按 0、缺 `request_duration_ms` 时 tps 为 null；
+  - key 缺失 / 401 / 网络错误 / 字段缺失各返回对应 reason。
+
+## 11. 验收标准
+
+1. `preview` 后本地会话的输入框上方出现这一行，且内置那行照常显示（两者并存）。
+2. 同一会话下，`session_stats` 的输入 / 缓存 / 输出 / 命中率 / t/s 与看板 `api.py --range all --sessions <id>` 的对应值一致（t/s 允许 0.1 的舍入差）。
+3. 未配置 Key 时不出现额度段，且不产生任何错误提示。
+4. 详情页能保存 Key，保存后额度立刻出现；重开会话后 Key 仍在。
+5. 拔掉数据库、断网、Key 填错三种情况下，状态条都不崩且给出可理解的降级。
+6. 状态条高度不超过一行（窄窗时允许换行到第二行，但不出现滚动）。
+
+## 12. 未验证项（实现顺序上先解决）
+
+1. **`token_plan/remains` 的真实响应**：字段名、`model_remains` 结构、百分比是否已含 `weekly_boost_permille`。做法：先用一次性脚本打真实 Key，打印原始 JSON，再定解析。
+2. **`node:sqlite` 在本机之外的可移植性**：本机 Node v24.14 可用（已实测），但插件在某些环境可能用更旧的 Node。降级路径必须先定。
+3. **插件 id 与显示名**：暂定 id `session-hud`、显示名「会话状态」，可在实现时改。
