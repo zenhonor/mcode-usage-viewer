@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "session-hud",
+  "displayName": "会话状态",
+  "version": "0.1.0",
+  "description": "会话状态 extension",
+  "author": "MiniMax Code",
+  "icon": "icon.png",
+  "category": "Other",
+  "exampleQueries": [],
+  "apps": [],
+  "mcpServers": [],
+  "skills": [],
+  "hooks": [
+    "hooks/hooks.json"
+  ]
+}
