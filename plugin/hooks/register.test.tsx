@@ -1,7 +1,7 @@
 import type { McpResult } from '@minimax/mcode-plugin-extension';
 import { expect, find, mount, press, test } from '@minimax/mcode-plugin-extension/testing';
 
-import { formatCount, formatTps, hitTone, quotaNeedsWarning } from './format';
+import { formatClock, formatCount, formatResetCountdown, formatTps, hitTone, quotaNeedsWarning } from './format';
 import { hudAfterQuota, hudAfterStats, nextQuotaDelay } from './hud';
 import { register } from './register';
 
@@ -375,4 +375,106 @@ test('pane reopens the key form when the key was cleared outside the pane', asyn
   expect(find(site, { text: '未配置订阅 Key，额度不可查。' })).toBeDefined();
   expect(find(site, { text: /Key 已配置/ })).toBe(undefined);
   expect(find(site, { text: '5h 62% · 周 83%' })).toBe(undefined);
+});
+
+// M1：状态条的额度新鲜度由 `quotaNote` 决定（§8）。种子不手写 `quotaNote`，让
+// `session.start` 用与真实链路相同的转移写出来，避免播种被激活抹掉的假绿。
+
+test('an unauthorized key replaces the last good percentages with a danger marker', async () => {
+  const site = await mount({
+    register,
+    site: 'above-prompt',
+    state: { hud: { status: 'ok', totals, quota, note: '', quotaNote: '' } },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'plan_quota') return reply({ ok: false, reason: 'unauthorized' });
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+  expect(find(site, { text: 'Key 失效' })).toBeDefined();
+  expect(find(site, { text: /5h / })).toBe(undefined);
+  expect(find(site, { text: '额度过期' })).toBe(undefined);
+});
+
+test('a quota refresh failure keeps the percentages and marks them expired', async () => {
+  for (const reason of ['network', 'parse']) {
+    const site = await mount({
+      register,
+      site: 'above-prompt',
+      state: { hud: { status: 'ok', totals, quota, note: '', quotaNote: '' } },
+      mcp: async (server, tool) => {
+        if (tool === 'session_stats') return reply({ ok: true, ...totals });
+        if (tool === 'plan_quota') return reply({ ok: false, reason });
+        return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+      },
+    });
+    expect(find(site, { text: '5h 62% · 周 83%' })).toBeDefined();
+    expect(find(site, { text: '额度过期' })).toBeDefined();
+    expect(find(site, { text: 'Key 失效' })).toBe(undefined);
+  }
+});
+
+test('a quota failure with no last good value draws no freshness marker', async () => {
+  const site = await mount({
+    register,
+    site: 'above-prompt',
+    state: { hud: { status: 'ok', totals, quota: null, note: '', quotaNote: '' } },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'plan_quota') return reply({ ok: false, reason: 'network' });
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+  expect(find(site, { text: '额度过期' })).toBe(undefined);
+  expect(find(site, { text: /5h / })).toBe(undefined);
+  expect(find(site, { text: '缓存 90%' })).toBeDefined();
+});
+
+// M2：重置倒计时与「最近查询」的纯格式化，以及详情页对两者的绘制。
+
+test('formatResetCountdown covers the boundary cases', () => {
+  expect(formatResetCountdown(null, 0)).toBe('');
+  expect(formatResetCountdown(1_000, 1_000)).toBe('已过期');
+  expect(formatResetCountdown(999, 1_000)).toBe('已过期');
+  expect(formatResetCountdown(1_000 + 12 * 60_000, 1_000)).toBe('12 分钟后重置');
+  expect(formatResetCountdown(1_000 + (3 * 60 + 20) * 60_000, 1_000)).toBe('3 小时 20 分后重置');
+  expect(formatResetCountdown(1_000 + 2 * 3_600_000, 1_000)).toBe('2 小时后重置');
+});
+
+test('formatClock prints the local HH:MM of a timestamp', () => {
+  expect(formatClock(null)).toBe('');
+  const at = 1_795_959_000_000;
+  const date = new Date(at);
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  expect(formatClock(at)).toBe(`${hh}:${mm}`);
+});
+
+const futureQuota = {
+  ok: true,
+  fiveHour: { remainingPercent: 62, resetAtMs: 9_999_999_999_999 },
+  weekly: { remainingPercent: 83, resetAtMs: 9_999_999_999_999 },
+  fetchedAtMs: 1_795_959_000_000,
+  endpoint: 'cn',
+};
+
+test('pane draws both reset countdowns and the last-query clock', async () => {
+  const fetched = new Date(futureQuota.fetchedAtMs);
+  const hh = String(fetched.getHours()).padStart(2, '0');
+  const mm = String(fetched.getMinutes()).padStart(2, '0');
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: { hud: { status: 'ok', totals, quota: futureQuota, note: '' } },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'plan_quota') return reply(futureQuota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+  // 倒计时由一个假时钟的「现在」算出来，数值随宿主假时钟变化，只钉住形状与百分比。
+  expect(find(site, { text: /5 小时剩余 62%，\d+ 小时( \d+ 分)?后重置/ })).toBeDefined();
+  expect(find(site, { text: /周剩余 83%，\d+ 小时( \d+ 分)?后重置/ })).toBeDefined();
+  expect(find(site, { text: `最近查询 ${hh}:${mm}` })).toBeDefined();
 });

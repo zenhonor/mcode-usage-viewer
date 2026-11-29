@@ -1,7 +1,15 @@
 import type { Register, RenderTree } from '@minimax/mcode-plugin-extension';
 import { Box, Button, Input, Tag, Text } from '@minimax/mcode-plugin-extension/ui';
 
-import { formatCount, formatTps, hitTone, quotaLabel, quotaNeedsWarning } from './format';
+import {
+  formatClock,
+  formatCount,
+  formatResetCountdown,
+  formatTps,
+  hitTone,
+  quotaLabel,
+  quotaNeedsWarning,
+} from './format';
 import { hudAfterQuota, hudAfterStats, nextQuotaDelay } from './hud';
 import type { HudState, Totals } from './hud';
 
@@ -36,6 +44,7 @@ function reasonText(code: string): string {
   if (code === 'db-busy') return '会话数据库正忙';
   if (code === 'unsupported-runtime') return '当前运行时不受支持';
   if (code === 'parse') return '数据格式无法解析';
+  if (code === 'io') return '配置文件读写出错';
   if (code === 'mcp') return 'MCP 调用失败';
   return code || '未知原因';
 }
@@ -134,6 +143,8 @@ export const register: Register = (on) => {
     const quota = hud.quota;
     const label = quotaLabel(quota);
     const quotaNote = String(hud.quotaNote ?? '');
+    // 倒计时需要一个「现在」；`clock.now()` 是绘图里允许的纯读取。
+    const nowMs = ctx.clock.now();
     const keyHint = ctx.state.get('keyHint');
     // A live quota proves the key exists even when the `get_config` read failed on activation.
     const hasKey = keyHint !== '' || Boolean(label);
@@ -208,6 +219,26 @@ export const register: Register = (on) => {
       quotaChildren.push(
         Text({ key: 'quota-value', size: 'base', tone: 'secondary', children: label }),
       );
+      // 每个窗口一行「剩余百分比 + 重置倒计时」（§6.2-2）；倒计时未知时只画百分比。
+      const windows = [
+        { key: 'quota-five', name: '5 小时', window: quota?.fiveHour },
+        { key: 'quota-week', name: '周', window: quota?.weekly },
+      ];
+      for (const item of windows) {
+        const percent = item.window?.remainingPercent;
+        if (percent == null || !Number.isFinite(percent)) continue;
+        const countdown = formatResetCountdown(item.window?.resetAtMs ?? null, nowMs);
+        quotaChildren.push(
+          Text({
+            key: item.key,
+            size: 'base',
+            tone: 'secondary',
+            children: countdown
+              ? `${item.name}剩余 ${Math.round(percent)}%，${countdown}`
+              : `${item.name}剩余 ${Math.round(percent)}%`,
+          }),
+        );
+      }
     }
     // 只画服务器给的掩码提示（`sk-cp-…1234`）；Key 被外部清空时（no-key）不再展示旧提示。
     if (keyHint && quotaNote !== 'no-key') {
@@ -330,6 +361,16 @@ export const register: Register = (on) => {
       );
     }
 
+    // 底部「最近查询 HH:MM」：只有拿过一次成功结果才有这个时刻（§6.2-2）。
+    if (label) {
+      const fetched = formatClock(quota?.fetchedAtMs ?? null);
+      if (fetched) {
+        quotaChildren.push(
+          Text({ key: 'quota-fetched', size: 'sm', tone: 'secondary', children: `最近查询 ${fetched}` }),
+        );
+      }
+    }
+
     // 每一支都保留刷新：未配置 Key 时也能强制重读一次统计与额度。
     quotaChildren.push(
       Button({
@@ -411,9 +452,17 @@ export const register: Register = (on) => {
         row.push(tag('none', '—'));
       }
       // 没有 Key 时额度段整段隐藏；失败原因记在 `quotaNote`，上一次成功的对象只在临时故障时保留。
-      const quotaView = hud.quotaNote === 'no-key' ? null : hud.quota;
+      const quotaNote = String(hud.quotaNote ?? '');
+      const quotaView = quotaNote === 'no-key' ? null : hud.quota;
       const label = quotaLabel(quotaView);
-      if (label) row.push(tag('quota', label, quotaNeedsWarning(quotaView)));
+      if (quotaNote === 'unauthorized') {
+        // Key 失效时上一次的百分比不能再以「当前值」示人，只留一个危险标记（§8）。
+        row.push(Tag({ key: 'quota-invalid', label: 'Key 失效', tone: 'danger' }));
+      } else if (label) {
+        row.push(tag('quota', label, quotaNeedsWarning(quotaView)));
+        // 网络或解析失败时数字仍是上次的，必须显式说明它已经过期（§8）。
+        if (quotaNote === 'network' || quotaNote === 'parse') row.push(tag('quota-stale', '额度过期'));
+      }
       if (hud.status === 'stale') row.push(tag('stale', '过期'));
     } else if (hud.status === 'failed') {
       row.push(tag('none', '—'));
