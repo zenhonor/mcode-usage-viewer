@@ -17,7 +17,6 @@ function payloadOf(result: { content: readonly { type: string; text?: string }[]
 
 let quotaDelayMs = 300_000;
 let nextQuotaAt = 0;
-let timerRegistered = false;
 
 const tag = (key: string, label: string, warning = false) =>
   warning ? Tag({ key, label, tone: 'warning' }) : Tag({ key, label });
@@ -45,8 +44,11 @@ export const register: Register = (on) => {
     }
 
     nextQuotaAt = ctx.clock.now() + quotaDelayMs;
-    if (timerRegistered) return;
-    timerRegistered = true;
+    // `session.start` runs once per activation, so this is exactly one poller per activation,
+    // bound to that activation's own `ctx`. A module-level flag cannot express that: module state
+    // is process-wide, so it would starve every later conversation of its poller. A WeakSet keyed
+    // by `ctx` is not available either — `ctx` must not be passed to a helper (the validator
+    // rejects any `ctx` reference that is not `ctx.<domain>.<method>`), so it cannot be a key.
     ctx.clock.every(60_000, async () => {
       if (ctx.clock.now() < nextQuotaAt) return;
       try {
