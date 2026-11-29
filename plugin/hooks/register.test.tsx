@@ -186,6 +186,7 @@ test('pane shows session groups and the quota form when no key is set', async ()
   expect(find(site, { text: '套餐额度' })).toBeDefined();
   expect(find(site, { label: '订阅 Key' })).toBeDefined();
   expect(find(site, { text: '最近 5 轮' })).toBeDefined();
+  expect(find(site, { label: '刷新' })).toBeDefined();
 });
 
 test('pane shows the masked key hint and hides the setup form when a key exists', async () => {
@@ -247,7 +248,7 @@ test('the pane retry reloads stats after a failed read', async () => {
   expect(hud.status).toBe('ok');
 });
 
-test('saving a key calls set_config once, clears the draft and refreshes the quota', async () => {
+test('typing a draft and saving trims it, stores the hint and refreshes the quota', async () => {
   const calls: Array<{ tool: string; args: unknown }> = [];
   const site = await mount({
     register,
@@ -255,7 +256,6 @@ test('saving a key calls set_config once, clears the draft and refreshes the quo
     id: 'session-hud',
     state: {
       hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' },
-      keyInput: 'sk-cp-ABCDEFGHIJKLMNOP',
     },
     mcp: async (server, tool, args) => {
       calls.push({ tool, args });
@@ -268,6 +268,10 @@ test('saving a key calls set_config once, clears the draft and refreshes the quo
       return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
     },
   });
+
+  // 打字必须走渲染出来的 Input：`session.start` 会清空跨激活残留的草稿，播种会被它抹掉。
+  await press(site, { type: 'Input' }, '  sk-cp-ABCDEFGHIJKLMNOP  ');
+  expect(site.state().keyInput).toBe('  sk-cp-ABCDEFGHIJKLMNOP  ');
 
   await press(site, { label: '保存' });
 
@@ -282,14 +286,13 @@ test('saving a key calls set_config once, clears the draft and refreshes the quo
   ]);
 });
 
-test('a rejected save keeps the draft and toasts a short failure', async () => {
+test('a rejected save keeps the drafted key and toasts a short failure', async () => {
   const site = await mount({
     register,
     site: 'pane',
     id: 'session-hud',
     state: {
       hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' },
-      keyInput: 'sk-cp-BADKEY123456',
     },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
@@ -299,6 +302,7 @@ test('a rejected save keeps the draft and toasts a short failure', async () => {
     },
   });
 
+  await press(site, { type: 'Input' }, 'sk-cp-BADKEY123456');
   await press(site, { label: '保存' });
 
   expect(site.state().keyInput).toBe('sk-cp-BADKEY123456');
@@ -330,4 +334,45 @@ test('an empty draft toasts instead of calling set_config', async () => {
   expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
     '先填入订阅 Key',
   ]);
+});
+
+test('pane offers the key form again when the stored key is rejected', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: { hud: { status: 'ok', totals, quota, note: '' } },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'plan_quota') return reply({ ok: false, reason: 'unauthorized' });
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+  expect(find(site, { text: /订阅 Key 无效或已过期/ })).toBeDefined();
+  expect(find(site, { text: 'Key 无效' })).toBeDefined();
+  expect(find(site, { type: 'Input' })).toBeDefined();
+  expect(find(site, { label: '保存' })).toBeDefined();
+  // 上一次成功的百分比仍可展示，但状态绝不能还是绿色的「已连接」。
+  expect(find(site, { text: '5h 62% · 周 83%' })).toBeDefined();
+  expect(find(site, { text: '已连接' })).toBe(undefined);
+});
+
+test('pane reopens the key form when the key was cleared outside the pane', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: { hud: { status: 'ok', totals, quota, note: '' } },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'plan_quota') return reply({ ok: false, reason: 'no-key' });
+      // 掩码提示可能还停在旧 Key 上：额度说「没有 Key」时必须优先暴露表单。
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+  expect(find(site, { label: '订阅 Key' })).toBeDefined();
+  expect(find(site, { label: '保存' })).toBeDefined();
+  expect(find(site, { text: '未配置订阅 Key，额度不可查。' })).toBeDefined();
+  expect(find(site, { text: /Key 已配置/ })).toBe(undefined);
+  expect(find(site, { text: '5h 62% · 周 83%' })).toBe(undefined);
 });

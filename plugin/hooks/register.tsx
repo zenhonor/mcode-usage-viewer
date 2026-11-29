@@ -40,6 +40,15 @@ function reasonText(code: string): string {
   return code || '未知原因';
 }
 
+// 状态标签只跟最近一次额度查询的结果走：`unauthorized` 绝不能配上一个绿色的「已连接」。
+function quotaTag(label: string | undefined, quotaNote: string): RenderTree {
+  if (quotaNote === 'unauthorized') return Tag({ key: 'quota-state', label: 'Key 无效', tone: 'danger' });
+  if (quotaNote === 'no-key') return Tag({ key: 'quota-state', label: '未配置' });
+  if (quotaNote) return Tag({ key: 'quota-state', label: '额度异常', tone: 'warning' });
+  if (label) return Tag({ key: 'quota-state', label: '已连接', tone: 'success' });
+  return Tag({ key: 'quota-state', label: '未配置' });
+}
+
 let quotaDelayMs = 300_000;
 let nextQuotaAt = 0;
 
@@ -48,6 +57,13 @@ const tag = (key: string, label: string, warning = false) =>
 
 export const register: Register = (on) => {
   on('session.start', async (ctx) => {
+    // 上一次激活里没保存成功的明文 Key 不能跨激活留在 state 里。
+    try {
+      await ctx.state.set('keyInput', '');
+    } catch {
+      // A failed clear must not block activation.
+    }
+
     try {
       const data = payloadOf(await ctx.mcp.call('hud', 'session_stats', { sessionId: ctx.session.id }));
       const hud = ctx.state.get('hud') as HudState;
@@ -121,6 +137,9 @@ export const register: Register = (on) => {
     const keyHint = ctx.state.get('keyHint');
     // A live quota proves the key exists even when the `get_config` read failed on activation.
     const hasKey = keyHint !== '' || Boolean(label);
+    // Key 缺失、被外部清空、或被服务器判定失效时，表单都必须能回来；否则这三种状态都是死路。
+    const canEditKey = !hasKey || quotaNote === 'no-key' || quotaNote === 'unauthorized';
+    const keyInvalid = quotaNote === 'unauthorized';
 
     const usageChildren: RenderTree[] = [
       Text({ key: 'usage-title', size: 'sm', weight: 'medium', children: '会话用量' }),
@@ -188,9 +207,29 @@ export const register: Register = (on) => {
     if (label) {
       quotaChildren.push(
         Text({ key: 'quota-value', size: 'base', tone: 'secondary', children: label }),
-        Tag({ key: 'quota-state', label: '已连接', tone: 'success' }),
       );
-      if (quotaNote && quotaNote !== 'no-key') {
+    }
+    // 只画服务器给的掩码提示（`sk-cp-…1234`）；Key 被外部清空时（no-key）不再展示旧提示。
+    if (keyHint && quotaNote !== 'no-key') {
+      quotaChildren.push(
+        Text({ key: 'key-hint', size: 'sm', tone: 'secondary', children: `Key 已配置：${keyHint}` }),
+      );
+    }
+    if (canEditKey) {
+      quotaChildren.push(
+        Text({
+          key: 'quota-none',
+          size: 'base',
+          tone: 'secondary',
+          children: keyInvalid
+            ? '订阅 Key 无效或已过期，请重新填写。'
+            : '未配置订阅 Key，额度不可查。',
+        }),
+        quotaTag(label, quotaNote),
+      );
+    } else if (label) {
+      quotaChildren.push(quotaTag(label, quotaNote));
+      if (quotaNote) {
         quotaChildren.push(
           Text({
             key: 'quota-note',
@@ -200,16 +239,6 @@ export const register: Register = (on) => {
           }),
         );
       }
-    } else if (quotaNote === 'no-key' || !hasKey) {
-      quotaChildren.push(
-        Text({
-          key: 'quota-none',
-          size: 'base',
-          tone: 'secondary',
-          children: '未配置订阅 Key，额度不可查。',
-        }),
-        Tag({ key: 'quota-state', label: '未配置' }),
-      );
     } else {
       quotaChildren.push(
         Text({
@@ -218,7 +247,7 @@ export const register: Register = (on) => {
           tone: 'secondary',
           children: `额度读取失败（${reasonText(quotaNote || 'network')}）。`,
         }),
-        Tag({ key: 'quota-state', label: '查询失败', tone: 'danger' }),
+        quotaTag(label, quotaNote),
         Button({
           key: 'retry-quota',
           label: '重试额度',
@@ -242,44 +271,7 @@ export const register: Register = (on) => {
       );
     }
 
-    if (hasKey) {
-      // 只画服务器给的掩码提示（`sk-cp-…1234`），绝不回显用户输入。
-      if (keyHint) {
-        quotaChildren.push(
-          Text({ key: 'key-hint', size: 'sm', tone: 'secondary', children: `Key 已配置：${keyHint}` }),
-        );
-      }
-      quotaChildren.push(
-        Button({
-          key: 'refresh',
-          label: '刷新',
-          icon: 'refresh',
-          variant: 'plain',
-          onPress: async () => {
-            try {
-              const data = payloadOf(await ctx.mcp.call('hud', 'session_stats', { sessionId: ctx.session.id }));
-              const nextHud = ctx.state.get('hud') as HudState;
-              await ctx.state.set('hud', hudAfterStats(nextHud, data));
-            } catch {
-              const nextHud = ctx.state.get('hud') as HudState;
-              await ctx.state.set('hud', hudAfterStats(nextHud, { ok: false, reason: 'mcp' }));
-            }
-            try {
-              const data = payloadOf(await ctx.mcp.call('hud', 'plan_quota', {}));
-              const nextHud = ctx.state.get('hud') as HudState;
-              await ctx.state.set('hud', hudAfterQuota(nextHud, data));
-              quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
-              nextQuotaAt = ctx.clock.now() + quotaDelayMs;
-            } catch {
-              const nextHud = ctx.state.get('hud') as HudState;
-              await ctx.state.set('hud', hudAfterQuota(nextHud, { ok: false, reason: 'network' }));
-              quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
-              nextQuotaAt = ctx.clock.now() + quotaDelayMs;
-            }
-          },
-        }),
-      );
-    } else {
+    if (canEditKey) {
       quotaChildren.push(
         Input({
           key: 'key-input',
@@ -299,20 +291,25 @@ export const register: Register = (on) => {
               return;
             }
             let saved = false;
+            let hint = '';
             try {
               // 省略 region：服务器保留已存的区域，不会把 global 用户改回 cn。
               const data = payloadOf(await ctx.mcp.call('hud', 'set_config', { subscriptionKey: draft }));
-              if (data?.ok) {
-                saved = true;
-                await ctx.state.set('keyHint', String(data?.keyHint ?? ''));
-                await ctx.state.set('keyInput', '');
-              }
+              saved = Boolean(data?.ok);
+              hint = String(data?.keyHint ?? '');
             } catch {
               saved = false;
             }
             if (!saved) {
               await ctx.ui.toast('保存失败，请检查 Key 或稍后重试');
               return;
+            }
+            // Key 已经落盘：之后的 state 写入失败只影响本页提示，不能把结果报成保存失败。
+            try {
+              await ctx.state.set('keyHint', hint);
+              await ctx.state.set('keyInput', '');
+            } catch {
+              // 下次激活会重新读回 hint；Key 本身已保存。
             }
             try {
               const data = payloadOf(await ctx.mcp.call('hud', 'plan_quota', {}));
@@ -332,6 +329,38 @@ export const register: Register = (on) => {
         }),
       );
     }
+
+    // 每一支都保留刷新：未配置 Key 时也能强制重读一次统计与额度。
+    quotaChildren.push(
+      Button({
+        key: 'refresh',
+        label: '刷新',
+        icon: 'refresh',
+        variant: 'plain',
+        onPress: async () => {
+          try {
+            const data = payloadOf(await ctx.mcp.call('hud', 'session_stats', { sessionId: ctx.session.id }));
+            const nextHud = ctx.state.get('hud') as HudState;
+            await ctx.state.set('hud', hudAfterStats(nextHud, data));
+          } catch {
+            const nextHud = ctx.state.get('hud') as HudState;
+            await ctx.state.set('hud', hudAfterStats(nextHud, { ok: false, reason: 'mcp' }));
+          }
+          try {
+            const data = payloadOf(await ctx.mcp.call('hud', 'plan_quota', {}));
+            const nextHud = ctx.state.get('hud') as HudState;
+            await ctx.state.set('hud', hudAfterQuota(nextHud, data));
+            quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
+            nextQuotaAt = ctx.clock.now() + quotaDelayMs;
+          } catch {
+            const nextHud = ctx.state.get('hud') as HudState;
+            await ctx.state.set('hud', hudAfterQuota(nextHud, { ok: false, reason: 'network' }));
+            quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
+            nextQuotaAt = ctx.clock.now() + quotaDelayMs;
+          }
+        },
+      }),
+    );
 
     const recent = totals?.recent?.slice(0, 5) ?? [];
     const recentChildren: RenderTree[] = [
