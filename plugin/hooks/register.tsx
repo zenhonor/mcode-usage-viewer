@@ -23,76 +23,91 @@ type HudState = {
   quotaNote: string;
 };
 
+// The host statically scans this module and rejects any `ctx` that is destructured, aliased or
+// passed on: every `ctx.<domain>.<method>(…)` call has to stay inline in a hook body. So the
+// transitions below are pure value→value helpers that never see `ctx`.
+
 function payloadOf(result: { content: readonly { type: string; text?: string }[] }): any {
   const body = result.content.map((part) => (part.type === 'text' && part.text ? part.text : '')).join('');
   return JSON.parse(body);
 }
 
+// The state registry narrows `totals`/`quota` to the literal default `null`, so the helpers that
+// produce the next `hud` value return `any`: they are the single untyped write boundary, exactly
+// where the brief used `ctx: any` before the host forced the calls inline.
+function hudAfterStats(hud: HudState, data: any): any {
+  if (data?.ok) {
+    return { ...hud, status: data.turns > 0 ? 'ok' : 'idle', totals: data, note: '' };
+  }
+  return { ...hud, status: hud.totals ? 'stale' : 'failed', note: String(data?.reason ?? '') };
+}
+
+function hudAfterQuota(hud: HudState, data: any): any {
+  if (data?.ok) return { ...hud, quota: data, quotaNote: '' };
+  // 保留上一次成功的额度，只记下这次的失败原因，避免数字闪成 0 或消失。
+  return { ...hud, quota: hud.quota, quotaNote: String(data?.reason ?? 'network') };
+}
+
+function nextQuotaDelay(delayMs: number, data: any): number {
+  if (data?.ok) return 300_000;
+  if (data?.reason === 'no-key') return delayMs;
+  return Math.min(delayMs * 2, 1_800_000);
+}
+
+let quotaDelayMs = 300_000;
+let nextQuotaAt = 0;
+
 const tag = (key: string, label: string, warning = false) =>
   warning ? Tag({ key, label, tone: 'warning' }) : Tag({ key, label });
 
 export const register: Register = (on) => {
-  const readHud = (ctx: any): HudState => ctx.state.get('hud') as HudState;
-
-  const refreshStats = async (ctx: any) => {
-    const hud = readHud(ctx);
+  on('session.start', async (ctx) => {
+    const hud = ctx.state.get('hud') as HudState;
     try {
       const data = payloadOf(await ctx.mcp.call('hud', 'session_stats', { sessionId: ctx.session.id }));
-      if (data?.ok) {
-        await ctx.state.set('hud', {
-          ...hud,
-          status: data.turns > 0 ? 'ok' : 'idle',
-          totals: data,
-          note: '',
-        });
-        return;
-      }
-      await ctx.state.set('hud', { ...hud, status: hud.totals ? 'stale' : 'failed', note: String(data?.reason ?? '') });
+      await ctx.state.set('hud', hudAfterStats(hud, data));
     } catch {
-      await ctx.state.set('hud', { ...hud, status: hud.totals ? 'stale' : 'failed', note: 'mcp' });
+      await ctx.state.set('hud', hudAfterStats(hud, { ok: false, reason: 'mcp' }));
     }
-  };
 
-  let quotaDelayMs = 300_000;
-  let nextQuotaAt = 0;
-
-  const refreshQuota = async (ctx: any) => {
-    const hud = readHud(ctx);
+    const quotaHud = ctx.state.get('hud') as HudState;
     try {
       const data = payloadOf(await ctx.mcp.call('hud', 'plan_quota', {}));
-      if (data?.ok) {
-        quotaDelayMs = 300_000;
-        await ctx.state.set('hud', { ...hud, quota: data, quotaNote: '' });
-        return true;
-      }
-      // 保留上一次成功的额度，只记下这次的失败原因，避免数字闪成 0 或消失。
-      await ctx.state.set('hud', { ...hud, quota: hud.quota, quotaNote: String(data?.reason ?? 'network') });
-      if (data?.reason !== 'no-key') quotaDelayMs = Math.min(quotaDelayMs * 2, 1_800_000);
-      return false;
+      await ctx.state.set('hud', hudAfterQuota(quotaHud, data));
+      quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
     } catch {
-      await ctx.state.set('hud', { ...hud, quota: hud.quota, quotaNote: 'network' });
-      quotaDelayMs = Math.min(quotaDelayMs * 2, 1_800_000);
-      return false;
+      await ctx.state.set('hud', hudAfterQuota(quotaHud, { ok: false, reason: 'network' }));
+      quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
     }
-  };
 
-  on('session.start', async (ctx) => {
-    await refreshStats(ctx);
-    await refreshQuota(ctx);
     nextQuotaAt = ctx.clock.now() + quotaDelayMs;
     ctx.clock.every(60_000, async () => {
       if (ctx.clock.now() < nextQuotaAt) return;
-      await refreshQuota(ctx);
+      const tickHud = ctx.state.get('hud') as HudState;
+      try {
+        const data = payloadOf(await ctx.mcp.call('hud', 'plan_quota', {}));
+        await ctx.state.set('hud', hudAfterQuota(tickHud, data));
+        quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
+      } catch {
+        await ctx.state.set('hud', hudAfterQuota(tickHud, { ok: false, reason: 'network' }));
+        quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
+      }
       nextQuotaAt = ctx.clock.now() + quotaDelayMs;
     });
   });
 
   on('turn.complete', async (ctx) => {
-    await refreshStats(ctx);
+    const hud = ctx.state.get('hud') as HudState;
+    try {
+      const data = payloadOf(await ctx.mcp.call('hud', 'session_stats', { sessionId: ctx.session.id }));
+      await ctx.state.set('hud', hudAfterStats(hud, data));
+    } catch {
+      await ctx.state.set('hud', hudAfterStats(hud, { ok: false, reason: 'mcp' }));
+    }
   });
 
   on('ui.render', { site: 'above-prompt' }, async (ctx, e, next) => {
-    const hud = readHud(ctx);
+    const hud = ctx.state.get('hud') as HudState;
     const row: RenderTree[] = [];
 
     if ((hud.status === 'ok' || hud.status === 'stale') && hud.totals) {
