@@ -57,10 +57,15 @@ test('no key hides the quota tag entirely', async () => {
 });
 
 test('a removed key hides the last good quota too', async () => {
+  // 用真实转移构造 seed：这里不能依赖手工塞入的 `quotaNote` 能穿过宿主的 state 播种。
+  const cleared = hudAfterQuota(
+    { status: 'ok', totals, quota, note: '', quotaNote: '' },
+    { ok: false, reason: 'no-key' },
+  );
   const site = await mount({
     register,
     site: 'above-prompt',
-    state: { hud: { status: 'ok', totals, quota, quotaNote: 'no-key', note: '' } },
+    state: { hud: cleared },
   });
   expect(find(site, { text: /5h / })).toBe(undefined);
   expect(find(site, { text: '缓存 90%' })).toBeDefined();
@@ -121,6 +126,15 @@ test('hudAfterQuota replaces on success and keeps the last good value on failure
   const kept = hudAfterQuota({ status: 'ok', totals, quota, note: '', quotaNote: '' }, { ok: false, reason: 'network' });
   expect(kept.quota).toBe(quota);
   expect(kept.quotaNote).toBe('network');
+});
+
+test('hudAfterQuota drops the stored quota when the key is cleared', () => {
+  const cleared = hudAfterQuota({ status: 'ok', totals, quota, note: '', quotaNote: '' }, { ok: false, reason: 'no-key' });
+  expect(cleared.quota).toBe(null);
+  expect(cleared.quotaNote).toBe('no-key');
+
+  const kept = hudAfterQuota({ status: 'ok', totals, quota, note: '', quotaNote: '' }, { ok: false, reason: 'network' });
+  expect(kept.quota).toBe(quota);
 });
 
 test('nextQuotaDelay backs off and never backs off without a key', () => {

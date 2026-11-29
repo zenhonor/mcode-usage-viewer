@@ -35,7 +35,9 @@ export function hudAfterStats(hud: HudState, data: any): any {
 
 export function hudAfterQuota(hud: HudState, data: any): any {
   if (data?.ok) return { ...hud, quota: data, quotaNote: '' };
-  // 保留上一次成功的额度，只记下这次的失败原因；是否展示由绘图层结合 `quotaNote` 决定。
+  // 清空 Key 意味着「已经没有额度」，不是「上次的值过期了」：直接丢掉旧对象。
+  if (data?.reason === 'no-key') return { ...hud, quota: null, quotaNote: 'no-key' };
+  // 临时故障才保留上一次成功的额度，只记下原因，避免数字闪成 0 或消失。
   return { ...hud, quota: hud.quota, quotaNote: String(data?.reason ?? 'network') };
 }
 
