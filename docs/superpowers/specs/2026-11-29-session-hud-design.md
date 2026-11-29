@@ -247,3 +247,89 @@ ctx.clock.every(5min) ──► refreshQuota() ──► ctx.mcp.call('hud','pla
 1. **`token_plan/remains` 的真实响应**：字段名、`model_remains` 结构、百分比是否已含 `weekly_boost_permille`。做法：先用一次性脚本打真实 Key，打印原始 JSON，再定解析。
 2. **`node:sqlite` 在本机之外的可移植性**：本机 Node v24.14 可用（已实测），但插件在某些环境可能用更旧的 Node。降级路径必须先定。
 3. **插件 id 与显示名**：暂定 id `session-hud`、显示名「会话状态」，可在实现时改。
+
+---
+
+# 附：v2 增量 —— 多 provider 额度（2026-11-30）
+
+v1 只认 MiniMax 套餐。本文档追加 v2 的目标：**按当前会话的 provider 自动查它自己的套餐额度，零配置**。
+
+## v2-1 背景与实测依据
+
+三个 provider 的额度端点都用本机 config.yaml 里的真实 key **实测通过**（2026-11-30 01:45），响应形状如下，实现必须按此解析。
+
+**opencode-go**：`GET https://opencode.ai/zen/go/v1/usage`，`Authorization: Bearer <oc_sk_…>`
+
+```json
+{"usage":{
+  "rolling":{"status":"ok","percent":9,"resetsAt":"2026-11-29T17:56:51.000Z"},
+  "weekly":{"status":"ok","percent":20,"resetsAt":"2026-11-30T00:00:00.000Z"},
+  "monthly":{"status":"ok","percent":10,"resetsAt":"2026-12-26T14:20:32.000Z"}}}
+```
+
+`percent` 是**已用**百分比；三个窗口对应官方口径的 5 小时 / 周 / 月。该路由**未文档化**，2026-08-11 改过一次形态，必须逐窗口容错：解析不出的窗口跳过，不整体失败；`percent === 0` 时 `resetsAt` 是占位值，丢弃倒计时。
+
+**zai（Z.ai 国际站）**：`GET https://api.z.ai/api/monitor/usage/quota/limit`，`Authorization: Bearer <key>`
+
+```json
+{"code":200,"msg":"Operation successful","data":{
+  "limits":[
+    {"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":9,"nextResetTime":1795983855911},
+    {"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":93,"nextResetTime":1796178699984},
+    {"type":"TIME_LIMIT","unit":5,"number":1,"usage":4000,"currentValue":524,"remaining":3476,"percentage":13,"nextResetTime":1797174108984}],
+  "level":"max"}}
+```
+
+`unit:3` = 5 小时窗，`unit:6` = 周窗，`unit:5` = 月度工具调用额度；`percentage` 是**已用**；`level` 即档位名（实测 `max`）。本账号用裸 Bearer 即可，无需 `type`/组织/项目头；但某些新版套餐需要，解析层要对缺字段容错。
+
+**minimax**：沿用 v1 的 `/v1/token_plan/remains`。注意 `provider.minimax.apiKey` 在本机是占位符（`sk-xxx`，6 字符），**因此 minimax 仍用详情页存储的 Key**，不能改成读 config。
+
+## v2-2 provider 识别
+
+`ctx.session.model` 是 `provider/model`。按**第一个 `/`** 切分得到 provider 标识（实测 `custom_provider:opencode-go/deepseek-v4.1-flash` → `custom_provider:opencode-go`）。查 config.yaml 时去掉 `custom_provider:` 前缀，得到段名 `opencode-go`。
+
+注册表（未注册的 provider：额度段整段隐藏，不显示 `—`）：
+
+| provider 标识 | config 段 | 端点 | 窗口 |
+| --- | --- | --- | --- |
+| `minimax` | `provider.minimax` | v1 端点 | 5h / 周 |
+| `custom_provider:opencode-go` | `custom_provider.opencode-go` | `/zen/go/v1/usage` | 5h / 周 / 月 |
+| `custom_provider:zai` | `custom_provider.zai` | `/api/monitor/usage/quota/limit` | 5h / 周 / 工具 |
+
+## v2-3 Key 来源
+
+按 provider 依次尝试，取第一个“看起来是真的”值：
+
+1. 插件自己的 `config.json.subscriptionKey`（仅 minimax 使用，v1 遗留）；
+2. `<dataDir>/config.yaml` 里该 provider 的 `apiKey` / `options.apiKey`。
+
+“看起来是真的”判定：长度 ≥ 20 且不含 `xxx`。占位符直接跳过，视为未配置。
+
+Key 只发往该 provider 自己的域名，绝不跨 provider 复用，绝不写入日志或 `ctx.state`。
+
+## v2-4 归一化输出契约
+
+`provider_quota({ model })` 取代 `plan_quota({})`：
+
+```json
+{"ok":true,"provider":"custom_provider:opencode-go","label":"OpenCode Go","plan":null,
+ "windows":[{"id":"5h","label":"5 小时","usedPercent":9,"remainingPercent":91,"resetAtMs":1795983811000}],
+ "fetchedAtMs":1795974300000}
+```
+
+- 一律把各家的“已用”换算成 `remainingPercent` 再往上给，UI 只谈“剩余”，避免箭头翻转。
+- `resetAtMs` 统一为 epoch 毫秒（`resetsAt` 的 ISO 字符串要转）。
+- `plan` 只有 zai 的 `level` 会填；其它为 `null`。
+- 失败：`{ ok:false, reason: 'no-provider'|'no-key'|'unauthorized'|'network'|'parse' }`。
+
+## v2-5 UI
+
+- 状态条：显示该 provider 的**前两个窗口**，形如 `[5h 91%] [周 80%]`；第三窗口（月/工具）只在详情页。保留 v1 的阈值规则（剩余 < 10% → warning）。
+- 详情页：provider 名 + 档位（有则显示）+ 每个窗口一行「剩余 X%，Y 后重置」+ 最近查询时间。未注册 provider 时整组隐藏。
+- 原「订阅 Key」表单降级为兜底：仅当 minimax 未配置时才出现；其它 provider 不显示表单。
+
+## v2-6 未验证项
+
+1. opencode-go 的 `/zen/go/v1/usage` 未文档化，随时可能变形态；适配器必须容错，且失败时隐藏而非显示错误数字。
+2. zai 新版积分套餐（2026-07 改版）可能需要 `?type=` 与组织/项目头；本账号不需要，其它账号可能会。
+3. 月度窗口的单位是美元额度而非请求数，UI 只能说“剩余百分比”，不能承诺具体金额。
