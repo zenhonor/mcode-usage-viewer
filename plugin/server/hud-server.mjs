@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
 
+import { looksLikeMinimaxKey } from './app-config.mjs';
 import { keyHint, readConfig, writeConfig } from './config.mjs';
 import { fetchProviderQuota } from './providers.mjs';
 import { readSessionStats } from './stats.mjs';
@@ -32,7 +33,8 @@ const TOOLS = [
   },
   {
     name: 'set_config',
-    description: 'Store the MiniMax subscription key used for quota lookups. Omit subscriptionKey or region to keep the stored value; an empty subscriptionKey clears the key.',
+    description:
+      'Store the MiniMax subscription key (sk-…) used for quota lookups. Omit subscriptionKey or region to keep the stored value; an empty subscriptionKey clears the key; any other provider\'s key is rejected with reason not-minimax.',
     inputSchema: {
       type: 'object',
       properties: { subscriptionKey: { type: 'string' }, region: { type: 'string', enum: ['cn', 'global'] } },
@@ -57,8 +59,12 @@ async function callTool(name, args) {
     // A config read failure is an `io` answer, not a JSON-RPC error: the hook can only
     // branch on `{ok:false, reason}` and would otherwise label it `network`.
     try {
-      const storedKey = readConfig().subscriptionKey;
-      const result = await fetchProviderQuota({ model: String(args?.model ?? ''), storedKey });
+      const config = readConfig();
+      const result = await fetchProviderQuota({
+        model: String(args?.model ?? ''),
+        storedKey: config.keys.minimax,
+        region: config.region,
+      });
       return text(result);
     } catch {
       return text({ ok: false, reason: 'io' });
@@ -67,7 +73,8 @@ async function callTool(name, args) {
   if (name === 'get_config') {
     try {
       const config = readConfig();
-      return text({ ok: true, hasKey: Boolean(config.subscriptionKey), keyHint: keyHint(config.subscriptionKey), region: config.region });
+      const key = config.keys.minimax;
+      return text({ ok: true, hasKey: Boolean(key), keyHint: keyHint(key), region: config.region });
     } catch {
       return text({ ok: false, reason: 'io' });
     }
@@ -75,11 +82,17 @@ async function callTool(name, args) {
   if (name === 'set_config') {
     try {
       const current = readConfig();
+      const requested = typeof args?.subscriptionKey === 'string' ? args.subscriptionKey.trim() : null;
+      // 只接受 MiniMax 形状的 Key：别的 provider 的 Key 存在这里，迟早会被发往 MiniMax 的端点。
+      if (requested && !looksLikeMinimaxKey(requested)) {
+        return text({ ok: false, reason: 'not-minimax' });
+      }
       const saved = writeConfig({
-        subscriptionKey: typeof args?.subscriptionKey === 'string' ? args.subscriptionKey : current.subscriptionKey,
+        keys: { minimax: requested === null ? current.keys.minimax : requested },
         region: args?.region === 'global' || args?.region === 'cn' ? args.region : current.region,
       });
-      return text({ ok: true, hasKey: Boolean(saved.subscriptionKey), keyHint: keyHint(saved.subscriptionKey), region: saved.region });
+      const key = saved.keys.minimax;
+      return text({ ok: true, hasKey: Boolean(key), keyHint: keyHint(key), region: saved.region });
     } catch {
       return text({ ok: false, reason: 'io' });
     }

@@ -18,6 +18,18 @@ export function isUsableKey(value) {
   return key.length >= 20 && !/xxx/i.test(key);
 }
 
+// MiniMax 订阅 Key 的形态：`sk-`（或 `sk-cp-`）前缀之后至少还有 20 个字符。
+// 这里必须比 `isUsableKey` 更严：插件自己的 config.json 曾经只有一个不分 provider 的槽位，
+// 用户把 `oc_sk_…` 这类别的 provider 的 Key 粘进来过，而那条路径会把它发往 api.minimaxi.com。
+export function looksLikeMinimaxKey(value) {
+  if (typeof value !== 'string') return false;
+  const key = value.trim();
+  const prefix = key.startsWith('sk-cp-') ? 'sk-cp-' : key.startsWith('sk-') ? 'sk-' : '';
+  if (!prefix) return false;
+  const body = key.slice(prefix.length);
+  return body.length >= 20 && !/\s/.test(body) && !/xxx/i.test(key);
+}
+
 function stripComment(line) {
   let quote = '';
   let escaped = false;

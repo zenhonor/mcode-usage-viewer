@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { appConfigPath, isUsableKey, readProviderEntry } from './app-config.mjs';
+import { appConfigPath, isUsableKey, looksLikeMinimaxKey, readProviderEntry } from './app-config.mjs';
 
 const EMPTY = { apiKey: '', baseURL: '' };
 const OC_KEY = 'oc_sk_test_0000000000000000';
@@ -59,6 +59,25 @@ test('isUsableKey rejects placeholders and accepts long keys', () => {
   assert.equal(isUsableKey(OC_KEY), true);
   assert.equal(isUsableKey('sk-cp-1234567890abcdefghijkl'), true);
   assert.equal(isUsableKey(`sk-cp-${'x'.repeat(30)}`), false);
+});
+
+test('looksLikeMinimaxKey accepts only MiniMax shapes', () => {
+  // 前缀之后至少 20 个字符：`sk-` 总共 ≥ 23，`sk-cp-` 总共 ≥ 26。
+  assert.equal(looksLikeMinimaxKey('sk-cp-test-0000000000000001'), true);
+  assert.equal(looksLikeMinimaxKey('sk-abcdefghijklmnopqrst'), true);
+  assert.equal(looksLikeMinimaxKey('  sk-cp-test-0000000000000001  '), true);
+
+  assert.equal(looksLikeMinimaxKey('sk-abcdefghijklmnopqrs'), false);
+  assert.equal(looksLikeMinimaxKey('sk-cp-short'), false);
+  assert.equal(looksLikeMinimaxKey('sk-xxx'), false);
+  assert.equal(looksLikeMinimaxKey(`sk-cp-${'x'.repeat(30)}`), false);
+  // 实测粘错过的那两个：OpenCode 的 Key 与 49 位 hex 的 Zai Key。
+  assert.equal(looksLikeMinimaxKey('oc_sk_test_0000000000000000'), false);
+  assert.equal(looksLikeMinimaxKey('a'.repeat(49)), false);
+
+  assert.equal(looksLikeMinimaxKey(''), false);
+  assert.equal(looksLikeMinimaxKey(undefined), false);
+  assert.equal(looksLikeMinimaxKey(null), false);
 });
 
 test('tolerates CRLF, quotes, comments, and blank lines', () => {

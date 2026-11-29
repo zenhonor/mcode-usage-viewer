@@ -1,19 +1,31 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { configPath, keyHint, readConfig, writeConfig } from './config.mjs';
 
-test('writes and reads the key, and never returns it through keyHint', () => {
+const MINIMAX_KEY = 'sk-cp-test-1234567890abcdef';
+const OC_KEY = 'oc_sk_test_0000000000000000';
+const ZAI_KEY = 'a'.repeat(49);
+
+function tempEnv() {
   const dir = mkdtempSync(join(tmpdir(), 'hud-config-'));
-  const env = { MINIMAX_DATA_DIR: dir };
+  return { dir, env: { MINIMAX_DATA_DIR: dir } };
+}
+
+test('writes and reads a provider-bound key, and never returns it through keyHint', () => {
+  const { dir, env } = tempEnv();
   try {
-    assert.deepEqual(readConfig(env), { subscriptionKey: '', region: 'cn' });
-    writeConfig({ subscriptionKey: 'sk-cp-1234567890abcd', region: 'global' }, env);
-    assert.deepEqual(readConfig(env), { subscriptionKey: 'sk-cp-1234567890abcd', region: 'global' });
-    assert.equal(keyHint('sk-cp-1234567890abcd'), 'sk-cp-…abcd');
+    assert.deepEqual(readConfig(env), { keys: { minimax: '' }, region: 'cn' });
+    writeConfig({ keys: { minimax: MINIMAX_KEY }, region: 'global' }, env);
+    assert.deepEqual(readConfig(env), { keys: { minimax: MINIMAX_KEY }, region: 'global' });
+    assert.deepEqual(JSON.parse(readFileSync(configPath(env), 'utf8')), {
+      keys: { minimax: MINIMAX_KEY },
+      region: 'global',
+    });
+    assert.equal(keyHint(MINIMAX_KEY), 'sk-cp-…cdef');
     assert.equal(keyHint('abcdefghij'), '…');
     assert.ok(configPath(env).startsWith(dir));
     assert.ok(configPath(env).endsWith(join('v2', 'plugin-data', 'session-hud', 'config.json')));
@@ -22,29 +34,52 @@ test('writes and reads the key, and never returns it through keyHint', () => {
   }
 });
 
-test('readConfig trims a blank key and falls back on unusable json', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hud-config-'));
-  const env = { MINIMAX_DATA_DIR: dir };
+test('readConfig migrates a legacy flat key only when it is a MiniMax key', () => {
+  const { dir, env } = tempEnv();
   try {
     const path = configPath(env);
     mkdirSync(dirname(path), { recursive: true });
 
-    writeFileSync(path, JSON.stringify({ subscriptionKey: '   ', region: 'global' }));
-    assert.deepEqual(readConfig(env), { subscriptionKey: '', region: 'global' });
+    // v1 的 MiniMax Key：认，并折算到 keys.minimax。
+    writeFileSync(path, JSON.stringify({ subscriptionKey: MINIMAX_KEY, region: 'cn' }));
+    assert.deepEqual(readConfig(env), { keys: { minimax: MINIMAX_KEY }, region: 'cn' });
+
+    // 本机真实发生过：别的 provider 的 Key 被粘进了 v1 表单。必须丢弃。
+    writeFileSync(path, JSON.stringify({ subscriptionKey: OC_KEY, region: 'cn' }));
+    assert.deepEqual(readConfig(env), { keys: { minimax: '' }, region: 'cn' });
+
+    writeFileSync(path, JSON.stringify({ subscriptionKey: ZAI_KEY, region: 'global' }));
+    assert.deepEqual(readConfig(env), { keys: { minimax: '' }, region: 'global' });
+
+    // 新形状优先于任何遗留字段。
+    writeFileSync(path, JSON.stringify({ keys: { minimax: MINIMAX_KEY }, subscriptionKey: OC_KEY }));
+    assert.deepEqual(readConfig(env), { keys: { minimax: MINIMAX_KEY }, region: 'cn' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readConfig trims a blank key and falls back on unusable json', () => {
+  const { dir, env } = tempEnv();
+  try {
+    const path = configPath(env);
+    mkdirSync(dirname(path), { recursive: true });
+
+    writeFileSync(path, JSON.stringify({ keys: { minimax: '   ' }, region: 'global' }));
+    assert.deepEqual(readConfig(env), { keys: { minimax: '' }, region: 'global' });
 
     writeFileSync(path, 'not json');
-    assert.deepEqual(readConfig(env), { subscriptionKey: '', region: 'cn' });
+    assert.deepEqual(readConfig(env), { keys: { minimax: '' }, region: 'cn' });
 
     writeFileSync(path, 'null');
-    assert.deepEqual(readConfig(env), { subscriptionKey: '', region: 'cn' });
+    assert.deepEqual(readConfig(env), { keys: { minimax: '' }, region: 'cn' });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('readConfig reports real io failures instead of returning defaults', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'hud-config-'));
-  const env = { MINIMAX_DATA_DIR: dir };
+  const { dir, env } = tempEnv();
   try {
     mkdirSync(configPath(env), { recursive: true });
     assert.throws(() => readConfig(env));
