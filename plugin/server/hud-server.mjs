@@ -27,7 +27,7 @@ const TOOLS = [
   },
   {
     name: 'set_config',
-    description: 'Store the MiniMax subscription key used for quota lookups.',
+    description: 'Store the MiniMax subscription key used for quota lookups. Omit subscriptionKey or region to keep the stored value; an empty subscriptionKey clears the key.',
     inputSchema: {
       type: 'object',
       properties: { subscriptionKey: { type: 'string' }, region: { type: 'string', enum: ['cn', 'global'] } },
@@ -57,11 +57,16 @@ async function callTool(name, args) {
     return text({ ok: true, hasKey: Boolean(config.subscriptionKey), keyHint: keyHint(config.subscriptionKey), region: config.region });
   }
   if (name === 'set_config') {
-    const next = writeConfig({
-      subscriptionKey: typeof args?.subscriptionKey === 'string' ? args.subscriptionKey : '',
-      region: args?.region === 'global' ? 'global' : 'cn',
-    });
-    return text({ ok: true, hasKey: Boolean(next.subscriptionKey), keyHint: keyHint(next.subscriptionKey), region: next.region });
+    try {
+      const current = readConfig();
+      const saved = writeConfig({
+        subscriptionKey: typeof args?.subscriptionKey === 'string' ? args.subscriptionKey : current.subscriptionKey,
+        region: args?.region === 'global' || args?.region === 'cn' ? args.region : current.region,
+      });
+      return text({ ok: true, hasKey: Boolean(saved.subscriptionKey), keyHint: keyHint(saved.subscriptionKey), region: saved.region });
+    } catch {
+      return text({ ok: false, reason: 'io' });
+    }
   }
   return { ...text({ ok: false, reason: 'unknown-tool' }), isError: true };
 }

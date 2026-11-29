@@ -14,12 +14,14 @@ export function readConfig(env = process.env) {
   if (!existsSync(path)) return { ...EMPTY };
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8'));
+    if (raw === null || typeof raw !== 'object') return { ...EMPTY };
     return {
-      subscriptionKey: typeof raw.subscriptionKey === 'string' ? raw.subscriptionKey : '',
+      subscriptionKey: typeof raw.subscriptionKey === 'string' ? raw.subscriptionKey.trim() : '',
       region: raw.region === 'global' ? 'global' : 'cn',
     };
-  } catch {
-    return { ...EMPTY };
+  } catch (error) {
+    if (error instanceof SyntaxError) return { ...EMPTY };
+    throw error;
   }
 }
 
@@ -41,6 +43,6 @@ export function writeConfig(next, env = process.env) {
 
 export function keyHint(key) {
   if (!key) return '';
-  if (key.length <= 8) return '…';
+  if (key.length <= 12) return '…';
   return `${key.slice(0, 6)}…${key.slice(-4)}`;
 }

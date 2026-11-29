@@ -78,3 +78,11 @@ test('fetchQuota returns parsed percentages on success', async () => {
   assert.equal(result.fiveHour.remainingPercent, 62);
   assert.equal(result.fetchedAtMs, 42);
 });
+
+test('fetchQuota returns parse when the payload carries no usable percentages', async () => {
+  const result = await fetchQuota({
+    key: 'sk-cp-x',
+    fetchImpl: async () => ({ status: 200, ok: true, json: async () => ({ model_remains: [] }) }),
+  });
+  assert.deepEqual(result, { ok: false, reason: 'parse' });
+});
