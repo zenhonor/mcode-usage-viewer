@@ -215,7 +215,8 @@ ctx.clock.every(5min) ──► refreshQuota() ──► ctx.mcp.call('hud','pla
 
 ## 9. 安全与隐私
 
-- 订阅 Key 只写入 `<dataDir>/v2/plugin-data/session-hud/config.json`，不回显、不进日志、不进 `ctx.state`、不进会话正文。
+- 订阅 Key 只写入 `<dataDir>/v2/plugin-data/session-hud/config.json`，不回显、不进日志、不进会话正文。
+- **例外（本版明确定义的唯一一处）**：详情页输入框需要一个能跨重绘存活的草稿值，因此用户正在键入的原文会短暂存在于 `ctx.state.keyInput`。该值的约束是：只由 `onInput` 写入；保存成功后立即清空；`session.start` 时无条件清空；绝不写入 `ctx.store`（那一层才可能落盘）；绝不被渲染回界面（界面只显示服务端返回的掩码）；绝不进入 toast 或错误文案。除这四条之外，Key 不得出现在 `ctx.state` 的任何其他键里。
 - 只向 `api.minimaxi.com` / `api.minimax.io` 发送 `Authorization` 头。
 - 数据库一律只读快照，不写、不加写锁。
 - MCP server 只暴露上面四个工具，不接受任意 SQL 或任意 URL。
