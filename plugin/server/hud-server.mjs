@@ -1,5 +1,7 @@
 import { createInterface } from 'node:readline';
 
+import { keyHint, readConfig, writeConfig } from './config.mjs';
+import { fetchQuota } from './quota.mjs';
 import { readSessionStats } from './stats.mjs';
 
 const TOOLS = [
@@ -10,6 +12,25 @@ const TOOLS = [
       type: 'object',
       properties: { sessionId: { type: 'string' } },
       required: ['sessionId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'plan_quota',
+    description: "Remaining MiniMax plan quota for the 5-hour and weekly windows.",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'get_config',
+    description: 'Whether a subscription key is configured, plus a masked hint.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'set_config',
+    description: 'Store the MiniMax subscription key used for quota lookups.',
+    inputSchema: {
+      type: 'object',
+      properties: { subscriptionKey: { type: 'string' }, region: { type: 'string', enum: ['cn', 'global'] } },
       additionalProperties: false,
     },
   },
@@ -26,6 +47,21 @@ async function callTool(name, args) {
     } catch (error) {
       return text({ ok: false, reason: error?.code ?? 'parse' });
     }
+  }
+  if (name === 'plan_quota') {
+    const config = readConfig();
+    return text(await fetchQuota({ key: config.subscriptionKey, region: config.region }));
+  }
+  if (name === 'get_config') {
+    const config = readConfig();
+    return text({ ok: true, hasKey: Boolean(config.subscriptionKey), keyHint: keyHint(config.subscriptionKey), region: config.region });
+  }
+  if (name === 'set_config') {
+    const next = writeConfig({
+      subscriptionKey: typeof args?.subscriptionKey === 'string' ? args.subscriptionKey : '',
+      region: args?.region === 'global' ? 'global' : 'cn',
+    });
+    return text({ ok: true, hasKey: Boolean(next.subscriptionKey), keyHint: keyHint(next.subscriptionKey), region: next.region });
   }
   return { ...text({ ok: false, reason: 'unknown-tool' }), isError: true };
 }
