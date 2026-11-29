@@ -11,6 +11,8 @@ export const state = defineState({
     },
   },
   keyInput: { default: '' },
+  // Masked hint (`sk-cp-…1234`) from `get_config`; the pane never stores or draws the key itself.
+  keyHint: { default: '' },
 });
 
 declare module '@minimax/mcode-plugin-extension' {

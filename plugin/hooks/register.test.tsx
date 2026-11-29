@@ -1,4 +1,5 @@
-import { expect, find, mount, test } from '@minimax/mcode-plugin-extension/testing';
+import type { McpResult } from '@minimax/mcode-plugin-extension';
+import { expect, find, mount, press, test } from '@minimax/mcode-plugin-extension/testing';
 
 import { formatCount, formatTps, hitTone, quotaNeedsWarning } from './format';
 import { hudAfterQuota, hudAfterStats, nextQuotaDelay } from './hud';
@@ -150,4 +151,183 @@ test('quotaNeedsWarning warns strictly below ten percent', () => {
   expect(quotaNeedsWarning({ ok: true, fiveHour: { remainingPercent: 9, resetAtMs: 0 }, weekly: { remainingPercent: 50, resetAtMs: 0 } })).toBe(true);
   expect(quotaNeedsWarning({ ok: true, fiveHour: { remainingPercent: 10, resetAtMs: 0 }, weekly: { remainingPercent: 50, resetAtMs: 0 } })).toBe(false);
   expect(quotaNeedsWarning(null)).toBe(false);
+});
+
+// 详情页。`mount()` 会先激活插件再画第一帧，`session.start` 的三次 MCP 调用会重写播种的
+// `hud` 与 `keyHint`。所以每个 pane 用例都给出与种子一致的 mcp fake，让绘制结果只由种子决定。
+
+const reply = (payload: unknown): McpResult => ({
+  content: [{ type: 'text', text: JSON.stringify(payload) ?? '' }],
+});
+
+const noKeyFake = async (server: string, tool: string) => {
+  if (tool === 'session_stats') return reply({ ok: true, ...totals });
+  if (tool === 'plan_quota') return reply({ ok: false, reason: 'no-key' });
+  return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+};
+
+test('pane shows session groups and the quota form when no key is set', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: {
+      hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' },
+      keyInput: '',
+    },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'plan_quota') return reply({ ok: false, reason: 'no-key' });
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+  expect(find(site, { text: '会话状态' })).toBeDefined();
+  expect(find(site, { text: '会话用量' })).toBeDefined();
+  expect(find(site, { text: '套餐额度' })).toBeDefined();
+  expect(find(site, { label: '订阅 Key' })).toBeDefined();
+  expect(find(site, { text: '最近 5 轮' })).toBeDefined();
+});
+
+test('pane shows the masked key hint and hides the setup form when a key exists', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: { hud: { status: 'ok', totals, quota, note: '' } },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'plan_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+  expect(find(site, { text: /Key 已配置：sk-cp-…wxyz/ })).toBeDefined();
+  expect(find(site, { text: '5h 62% · 周 83%' })).toBeDefined();
+  expect(find(site, { type: 'Input' })).toBe(undefined);
+  expect(find(site, { label: '保存' })).toBe(undefined);
+});
+
+test('pane renders the stats error sentence and a retry instead of throwing', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: { hud: { status: 'failed', totals: null, quota: null, note: 'db-missing' } },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: false, reason: 'db-missing' });
+      if (tool === 'plan_quota') return reply({ ok: false, reason: 'no-key' });
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+  expect(find(site, { text: /用量读取失败（找不到会话数据库）/ })).toBeDefined();
+  expect(find(site, { label: '重试' })).toBeDefined();
+  expect(find(site, { label: '保存' })).toBeDefined();
+});
+
+test('the pane retry reloads stats after a failed read', async () => {
+  let statsCalls = 0;
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: { hud: { status: 'failed', totals: null, quota: null, note: 'db-busy' } },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') {
+        statsCalls += 1;
+        return statsCalls === 1 ? reply({ ok: false, reason: 'db-busy' }) : reply({ ok: true, ...totals });
+      }
+      if (tool === 'plan_quota') return reply({ ok: false, reason: 'no-key' });
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+
+  await press(site, { label: '重试' });
+
+  expect(statsCalls).toBe(2);
+  const hud = site.state().hud as { status: string };
+  expect(hud.status).toBe('ok');
+});
+
+test('saving a key calls set_config once, clears the draft and refreshes the quota', async () => {
+  const calls: Array<{ tool: string; args: unknown }> = [];
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: {
+      hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' },
+      keyInput: 'sk-cp-ABCDEFGHIJKLMNOP',
+    },
+    mcp: async (server, tool, args) => {
+      calls.push({ tool, args });
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'plan_quota') {
+        const saved = calls.some((call) => call.tool === 'set_config');
+        return saved ? reply(quota) : reply({ ok: false, reason: 'no-key' });
+      }
+      if (tool === 'set_config') return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…MNOP', region: 'cn' });
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+
+  await press(site, { label: '保存' });
+
+  expect(calls.filter((call) => call.tool === 'set_config').map((call) => call.args)).toEqual([
+    { subscriptionKey: 'sk-cp-ABCDEFGHIJKLMNOP' },
+  ]);
+  expect(site.state().keyInput).toBe('');
+  expect(site.state().keyHint).toBe('sk-cp-…MNOP');
+  expect(calls.filter((call) => call.tool === 'plan_quota').length).toBe(2);
+  expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
+    '已保存，额度已刷新',
+  ]);
+});
+
+test('a rejected save keeps the draft and toasts a short failure', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: {
+      hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' },
+      keyInput: 'sk-cp-BADKEY123456',
+    },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'plan_quota') return reply({ ok: false, reason: 'no-key' });
+      if (tool === 'set_config') return reply({ ok: false, reason: 'io' });
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+
+  await press(site, { label: '保存' });
+
+  expect(site.state().keyInput).toBe('sk-cp-BADKEY123456');
+  expect(site.state().keyHint).toBe('');
+  expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
+    '保存失败，请检查 Key 或稍后重试',
+  ]);
+});
+
+test('an empty draft toasts instead of calling set_config', async () => {
+  const calls: string[] = [];
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: {
+      hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' },
+      keyInput: '',
+    },
+    mcp: async (server, tool) => {
+      calls.push(tool);
+      return noKeyFake(server, tool);
+    },
+  });
+
+  await press(site, { label: '保存' });
+
+  expect(calls.includes('set_config')).toBe(false);
+  expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
+    '先填入订阅 Key',
+  ]);
 });
