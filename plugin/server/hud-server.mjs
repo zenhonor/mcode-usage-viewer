@@ -52,6 +52,10 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
     process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } })}\n`);
     return;
   }
+  if (request === null || typeof request !== 'object' || Array.isArray(request)) {
+    process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } })}\n`);
+    return;
+  }
   if (request.id === undefined) return;
   let result;
   try {

@@ -2,13 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 const SERVER_DIR = fileURLToPath(new URL('.', import.meta.url));
+const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 function makeDataDir() {
   const root = mkdtempSync(join(tmpdir(), 'hud-data-'));
@@ -78,4 +79,26 @@ test('reports a missing database instead of crashing', async () => {
   const payload = JSON.parse(replies[1].result.content[0].text);
   assert.equal(payload.ok, false);
   assert.equal(payload.reason, 'db-missing');
+});
+
+test('the bundled declaration resolves from both the json directory and the package root', () => {
+  const declarationPath = resolve(PACKAGE_ROOT, 'hud.mcp.json');
+  const declaration = JSON.parse(readFileSync(declarationPath, 'utf8'));
+  const server = declaration.mcpServers.hud;
+
+  assert.equal(server.type, 'stdio');
+  assert.equal(server.command, 'node');
+
+  const expected = resolve(PACKAGE_ROOT, 'server', 'hud-server.mjs');
+  assert.ok(existsSync(expected), `expected the bundled server at ${expected}`);
+
+  const fromDeclarationDir = server.args.map((arg) => resolve(dirname(declarationPath), arg));
+  const fromPackageRoot = server.args.map((arg) => resolve(PACKAGE_ROOT, arg));
+  assert.deepEqual(fromDeclarationDir, [expected]);
+  assert.deepEqual(fromPackageRoot, [expected]);
+  assert.ok(existsSync(fromDeclarationDir[0]));
+  assert.ok(existsSync(fromPackageRoot[0]));
+
+  const manifest = JSON.parse(readFileSync(join(PACKAGE_ROOT, '.minimax-plugin', 'plugin.json'), 'utf8'));
+  assert.deepEqual(manifest.mcpServers, ['hud.mcp.json']);
 });
