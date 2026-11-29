@@ -4,7 +4,7 @@
     "hud": {
       "type": "stdio",
       "command": "node",
-      "args": ["./hud-server.mjs"],
+      "args": ["./server/hud-server.mjs"],
       "env": { "NODE_NO_WARNINGS": "1" },
       "description": "Session usage and plan quota for the status band.",
       "timeout": 20000

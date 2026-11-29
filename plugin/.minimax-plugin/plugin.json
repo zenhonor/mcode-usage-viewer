@@ -9,7 +9,7 @@
   "category": "Other",
   "exampleQueries": [],
   "apps": [],
-  "mcpServers": ["server/hud.mcp.json"],
+  "mcpServers": ["hud.mcp.json"],
   "skills": [],
   "hooks": [
     "hooks/hooks.json"
