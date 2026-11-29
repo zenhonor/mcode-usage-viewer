@@ -34,7 +34,7 @@ v1 只覆盖**本地桌面会话**。原因见第 3 节。
 | 只有 `above-prompt` 与 `pane` 两个 site | 没有别的落点，也不能改内置 UI |
 | `above-prompt` 在 Mini Chat / Home / Web / SSH / Remote Control 会话**从不渲染**；`pane` 只在本地桌面会话出现 | 决定了 v1 的范围 |
 | 插件运行时没有 DOM、Node API、网络、`setTimeout` | 一切外部数据必须经 `ctx.mcp.call` 走自带 MCP server |
-| 绘图必须是纯读取，只能读 `ctx.state` / `ctx.store` | 取数发生在 hook 里，绘图只读结果 |
+| 绘图必须是纯读取，只能读 `ctx.state` / `ctx.store` 与 `ctx.clock.now()` | 取数发生在 hook 里，绘图只读结果（`now()` 只用于渲染倒计时） |
 | 状态条每个插件最多两行、三个按钮、只用 `sm` 文本、不允许实心彩色按钮 | 决定了「一行四个数字 + 一个按钮」的形状 |
 | 状态一律用 `Tag` 表达，不给 `Text` 上色 | 达标 / 告警都用 Tag tone |
 
@@ -216,7 +216,7 @@ ctx.clock.every(5min) ──► refreshQuota() ──► ctx.mcp.call('hud','pla
 ## 9. 安全与隐私
 
 - 订阅 Key 只写入 `<dataDir>/v2/plugin-data/session-hud/config.json`，不回显、不进日志、不进会话正文。
-- **例外（本版明确定义的唯一一处）**：详情页输入框需要一个能跨重绘存活的草稿值，因此用户正在键入的原文会短暂存在于 `ctx.state.keyInput`。该值的约束是：只由 `onInput` 写入；保存成功后立即清空；`session.start` 时无条件清空；绝不写入 `ctx.store`（那一层才可能落盘）；绝不被渲染回界面（界面只显示服务端返回的掩码）；绝不进入 toast 或错误文案。除这四条之外，Key 不得出现在 `ctx.state` 的任何其他键里。
+- **例外（本版明确定义的唯一一处）**：详情页输入框需要一个能跨重绘存活的草稿值，因此用户正在键入的原文会短暂存在于 `ctx.state.keyInput`。该值的约束是：只由 `onInput` 写入；保存成功后立即清空；`session.start` 时无条件清空；绝不写入 `ctx.store`（那一层才可能落盘）；**除输入框自身的 `value` 之外**，绝不被渲染为任何文本或标签（界面其余部分只显示服务端返回的掩码）；绝不进入 toast 或错误文案。除以上各条之外，Key 不得出现在 `ctx.state` 的任何其他键里。
 - 只向 `api.minimaxi.com` / `api.minimax.io` 发送 `Authorization` 头。
 - 数据库一律只读快照，不写、不加写锁。
 - MCP server 只暴露上面四个工具，不接受任意 SQL 或任意 URL。
