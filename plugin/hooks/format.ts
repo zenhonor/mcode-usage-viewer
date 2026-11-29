@@ -14,28 +14,64 @@ export function hitTone(hitRate: number): 'warning' | undefined {
   return hitRate < 30 ? 'warning' : undefined;
 }
 
-export type QuotaView = {
-  ok: boolean;
-  reason?: string;
-  fiveHour?: { remainingPercent: number | null; resetAtMs: number | null };
-  weekly?: { remainingPercent: number | null; resetAtMs: number | null };
+export type QuotaWindow = {
+  id: string;
+  label: string;
+  usedPercent?: number;
+  remainingPercent: number;
+  resetAtMs: number | null;
 };
 
-export function quotaLabel(quota: QuotaView | null): string | undefined {
-  if (!quota || !quota.ok) return undefined;
-  const five = quota.fiveHour?.remainingPercent;
-  const week = quota.weekly?.remainingPercent;
-  if (five == null && week == null) return undefined;
-  const parts: string[] = [];
-  if (five != null) parts.push(`5h ${Math.round(five)}%`);
-  if (week != null) parts.push(`周 ${Math.round(week)}%`);
-  return parts.join(' · ');
+// `provider_quota` 的归一化结果：`windows` 的 `remainingPercent` 已经是「剩余」。
+export type ProviderQuota = {
+  ok: boolean;
+  provider?: string;
+  label?: string;
+  plan?: string | null;
+  windows?: readonly QuotaWindow[];
+  fetchedAtMs?: number;
+};
+
+const SHORT_WINDOW_NAMES: Record<string, string> = {
+  '5h': '5h',
+  week: '周',
+  month: '月',
+  tools: '工具',
+};
+
+// 状态条只认 id 派生的短名（`5h` / `周` / `月` / `工具`）；`label` 留给详情页整行。
+export function windowShortName(window: QuotaWindow): string {
+  return SHORT_WINDOW_NAMES[window.id] ?? window.id;
 }
 
-export function quotaNeedsWarning(quota: QuotaView | null): boolean {
-  if (!quota || !quota.ok) return false;
-  const values = [quota.fiveHour?.remainingPercent, quota.weekly?.remainingPercent];
-  return values.some((value) => value != null && value < 10);
+// `limit` 省略时返回全部窗口（详情页）；状态条固定传 2。
+export function quotaWindows(quota: ProviderQuota | null, limit?: number): QuotaWindow[] {
+  if (!quota || !quota.ok || !Array.isArray(quota.windows)) return [];
+  const list = quota.windows.slice(0, limit ?? quota.windows.length);
+  return list.filter((window) => window && Number.isFinite(window.remainingPercent));
+}
+
+export function windowTagLabel(window: QuotaWindow): string {
+  return `${windowShortName(window)} ${Math.round(window.remainingPercent)}%`;
+}
+
+export function windowNeedsWarning(window: QuotaWindow): boolean {
+  return Number.isFinite(window.remainingPercent) && window.remainingPercent < 10;
+}
+
+export function windowDetail(window: QuotaWindow, nowMs: number): string {
+  const head = `${window.label || windowShortName(window)}剩余 ${Math.round(window.remainingPercent)}%`;
+  const reset = formatResetCountdown(window.resetAtMs ?? null, nowMs);
+  return reset ? `${head}，${reset}` : head;
+}
+
+// 详情页标题行：`Zai GLM · max`；没有档位时只有 provider 名。
+export function quotaHeading(quota: ProviderQuota | null): string | undefined {
+  if (!quota || !quota.ok) return undefined;
+  const label = typeof quota.label === 'string' && quota.label ? quota.label : '';
+  const plan = typeof quota.plan === 'string' && quota.plan ? quota.plan : '';
+  if (label && plan) return `${label} · ${plan}`;
+  return label || plan || undefined;
 }
 
 // 额度重置倒计时。剩余不足一分钟按一分钟向上取整，避免「还剩 0 分钟」和「已过期」混在一起。

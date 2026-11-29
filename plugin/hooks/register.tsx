@@ -4,11 +4,13 @@ import { Box, Button, Input, Tag, Text } from '@minimax/mcode-plugin-extension/u
 import {
   formatClock,
   formatCount,
-  formatResetCountdown,
   formatTps,
   hitTone,
-  quotaLabel,
-  quotaNeedsWarning,
+  quotaHeading,
+  quotaWindows,
+  windowDetail,
+  windowNeedsWarning,
+  windowTagLabel,
 } from './format';
 import { hudAfterQuota, hudAfterStats, nextQuotaDelay } from './hud';
 import type { HudState, Totals } from './hud';
@@ -39,6 +41,7 @@ function payloadOf(result: { content: readonly { type: string; text?: string }[]
 function reasonText(code: string): string {
   if (code === 'no-key') return '未配置订阅 Key';
   if (code === 'unauthorized') return 'Key 无效或已过期';
+  if (code === 'no-provider') return '当前模型没有可查询额度的 provider';
   if (code === 'network') return '网络不可用';
   if (code === 'db-missing') return '找不到会话数据库';
   if (code === 'db-busy') return '会话数据库正忙';
@@ -49,13 +52,12 @@ function reasonText(code: string): string {
   return code || '未知原因';
 }
 
-// 状态标签只跟最近一次额度查询的结果走：`unauthorized` 绝不能配上一个绿色的「已连接」。
-function quotaTag(label: string | undefined, quotaNote: string): RenderTree {
-  if (quotaNote === 'unauthorized') return Tag({ key: 'quota-state', label: 'Key 无效', tone: 'danger' });
-  if (quotaNote === 'no-key') return Tag({ key: 'quota-state', label: '未配置' });
-  if (quotaNote) return Tag({ key: 'quota-state', label: '额度异常', tone: 'warning' });
-  if (label) return Tag({ key: 'quota-state', label: '已连接', tone: 'success' });
-  return Tag({ key: 'quota-state', label: '未配置' });
+// `session.model` 是 `provider/model`；与服务器的 detectProvider 同一条规则（按第一个 `/` 切）。
+// 绘图只能读 state，不能读 session，所以激活时把结果写进 state 供详情页分支。
+function providerIdOf(model: string): string {
+  if (typeof model !== 'string') return '';
+  const slash = model.indexOf('/');
+  return slash > 0 ? model.slice(0, slash).trim() : '';
 }
 
 let quotaDelayMs = 300_000;
@@ -73,6 +75,16 @@ export const register: Register = (on) => {
       // A failed clear must not block activation.
     }
 
+    // 详情页只能从 state 里认 provider；只在还没有值时写入，保留已存的（也是测试的播种点）。
+    try {
+      const fromModel = providerIdOf(ctx.session.model);
+      if (fromModel && !String(ctx.state.get('provider') ?? '')) {
+        await ctx.state.set('provider', fromModel);
+      }
+    } catch {
+      // Keep the previous provider; a successful quota payload still carries one.
+    }
+
     try {
       const data = payloadOf(await ctx.mcp.call('hud', 'session_stats', { sessionId: ctx.session.id }));
       const hud = ctx.state.get('hud') as HudState;
@@ -83,7 +95,7 @@ export const register: Register = (on) => {
     }
 
     try {
-      const data = payloadOf(await ctx.mcp.call('hud', 'plan_quota', {}));
+      const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
       const hud = ctx.state.get('hud') as HudState;
       await ctx.state.set('hud', hudAfterQuota(hud, data));
       quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
@@ -112,7 +124,7 @@ export const register: Register = (on) => {
     ctx.clock.every(60_000, async () => {
       if (ctx.clock.now() < nextQuotaAt) return;
       try {
-        const data = payloadOf(await ctx.mcp.call('hud', 'plan_quota', {}));
+        const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
         const hud = ctx.state.get('hud') as HudState;
         await ctx.state.set('hud', hudAfterQuota(hud, data));
         quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
@@ -141,16 +153,22 @@ export const register: Register = (on) => {
     const hud = ctx.state.get('hud') as HudState;
     const totals = hud.totals as TotalsView | null;
     const quota = hud.quota;
-    const label = quotaLabel(quota);
     const quotaNote = String(hud.quotaNote ?? '');
     // 倒计时需要一个「现在」；`clock.now()` 是绘图里允许的纯读取。
     const nowMs = ctx.clock.now();
     const keyHint = ctx.state.get('keyHint');
+    // 当前 provider：state 是权威（激活时由 model 算得），成功结果里的 provider 只是兜底。
+    const provider = String(ctx.state.get('provider') || quota?.provider || '');
+    // Key 表单只配置 MiniMax 的订阅 Key；provider 未知时沿用 v1 的 MiniMax 兜底。
+    const isMinimax = provider === 'minimax' || provider === '';
+    const heading = quotaHeading(quota);
+    // 详情页画全部窗口；状态条只画前两个。
+    const quotaWindowList = quotaWindows(quota);
     // A live quota proves the key exists even when the `get_config` read failed on activation.
-    const hasKey = keyHint !== '' || Boolean(label);
+    const hasKey = keyHint !== '' || quotaWindowList.length > 0;
     // Key 缺失、被外部清空、或被服务器判定失效时，表单都必须能回来；否则这三种状态都是死路。
     const canEditKey = !hasKey || quotaNote === 'no-key' || quotaNote === 'unauthorized';
-    const keyInvalid = quotaNote === 'unauthorized';
+    const showMinimaxForm = isMinimax && canEditKey;
 
     const usageChildren: RenderTree[] = [
       Text({ key: 'usage-title', size: 'sm', weight: 'medium', children: '会话用量' }),
@@ -215,62 +233,64 @@ export const register: Register = (on) => {
     const quotaChildren: RenderTree[] = [
       Text({ key: 'quota-title', size: 'sm', weight: 'medium', children: '套餐额度' }),
     ];
-    if (label) {
+    if (heading) {
       quotaChildren.push(
-        Text({ key: 'quota-value', size: 'base', tone: 'secondary', children: label }),
+        Text({ key: 'quota-provider', size: 'base', tone: 'secondary', children: heading }),
       );
-      // 每个窗口一行「剩余百分比 + 重置倒计时」（§6.2-2）；倒计时未知时只画百分比。
-      const windows = [
-        { key: 'quota-five', name: '5 小时', window: quota?.fiveHour },
-        { key: 'quota-week', name: '周', window: quota?.weekly },
-      ];
-      for (const item of windows) {
-        const percent = item.window?.remainingPercent;
-        if (percent == null || !Number.isFinite(percent)) continue;
-        const countdown = formatResetCountdown(item.window?.resetAtMs ?? null, nowMs);
-        quotaChildren.push(
-          Text({
-            key: item.key,
-            size: 'base',
-            tone: 'secondary',
-            children: countdown
-              ? `${item.name}剩余 ${Math.round(percent)}%，${countdown}`
-              : `${item.name}剩余 ${Math.round(percent)}%`,
-          }),
-        );
-      }
     }
-    // 只画服务器给的掩码提示（`sk-cp-…1234`）；Key 被外部清空时（no-key）不再展示旧提示。
-    if (keyHint && quotaNote !== 'no-key') {
+    // 每个窗口一行「剩余百分比 + 重置倒计时」；服务器已按展示顺序排好。
+    quotaWindowList.forEach((slot) => {
+      quotaChildren.push(
+        Text({
+          key: `quota-window-${slot.id}`,
+          size: 'base',
+          tone: 'secondary',
+          children: windowDetail(slot, nowMs),
+        }),
+      );
+    });
+    // 掩码提示只属于 MiniMax 的兜底 Key；其它 provider 不展示。
+    if (isMinimax && keyHint && quotaNote !== 'no-key') {
       quotaChildren.push(
         Text({ key: 'key-hint', size: 'sm', tone: 'secondary', children: `Key 已配置：${keyHint}` }),
       );
     }
-    if (canEditKey) {
+
+    if (quotaNote === 'no-key') {
+      if (isMinimax) {
+        quotaChildren.push(
+          Text({
+            key: 'quota-none',
+            size: 'base',
+            tone: 'secondary',
+            children: '未配置订阅 Key，额度不可查。',
+          }),
+          Tag({ key: 'quota-state', label: '未配置' }),
+        );
+      } else {
+        // 非 MiniMax 的 provider 从 app 配置取 Key，这里没有可填的东西。
+        quotaChildren.push(
+          Text({
+            key: 'quota-hint',
+            size: 'base',
+            tone: 'secondary',
+            children: '未在 app 配置中找到该 provider 的 Key。',
+          }),
+        );
+      }
+    } else if (quotaNote === 'unauthorized') {
       quotaChildren.push(
         Text({
           key: 'quota-none',
           size: 'base',
           tone: 'secondary',
-          children: keyInvalid
+          children: isMinimax
             ? '订阅 Key 无效或已过期，请重新填写。'
-            : '未配置订阅 Key，额度不可查。',
+            : '该 provider 的 Key 无效或已过期，请在 app 配置中更新。',
         }),
-        quotaTag(label, quotaNote),
+        Tag({ key: 'quota-state', label: 'Key 无效', tone: 'danger' }),
       );
-    } else if (label) {
-      quotaChildren.push(quotaTag(label, quotaNote));
-      if (quotaNote) {
-        quotaChildren.push(
-          Text({
-            key: 'quota-note',
-            size: 'sm',
-            tone: 'secondary',
-            children: `上次查询失败：${reasonText(quotaNote)}，显示的是上次结果。`,
-          }),
-        );
-      }
-    } else {
+    } else if (!heading) {
       quotaChildren.push(
         Text({
           key: 'quota-error',
@@ -278,7 +298,7 @@ export const register: Register = (on) => {
           tone: 'secondary',
           children: `额度读取失败（${reasonText(quotaNote || 'network')}）。`,
         }),
-        quotaTag(label, quotaNote),
+        Tag({ key: 'quota-state', label: '额度异常', tone: 'warning' }),
         Button({
           key: 'retry-quota',
           label: '重试额度',
@@ -286,7 +306,7 @@ export const register: Register = (on) => {
           variant: 'plain',
           onPress: async () => {
             try {
-              const data = payloadOf(await ctx.mcp.call('hud', 'plan_quota', {}));
+              const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
               const nextHud = ctx.state.get('hud') as HudState;
               await ctx.state.set('hud', hudAfterQuota(nextHud, data));
               quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
@@ -300,9 +320,22 @@ export const register: Register = (on) => {
           },
         }),
       );
+    } else if (quotaNote) {
+      quotaChildren.push(
+        Tag({ key: 'quota-state', label: '额度异常', tone: 'warning' }),
+        Text({
+          key: 'quota-note',
+          size: 'sm',
+          tone: 'secondary',
+          children: `上次查询失败：${reasonText(quotaNote)}，显示的是上次结果。`,
+        }),
+      );
+    } else {
+      quotaChildren.push(Tag({ key: 'quota-state', label: '已连接', tone: 'success' }));
     }
 
-    if (canEditKey) {
+    // MiniMax 的兜底 Key 表单：只在 provider 是 minimax（或未知）且谓词允许时出现。
+    if (showMinimaxForm) {
       quotaChildren.push(
         Input({
           key: 'key-input',
@@ -343,7 +376,7 @@ export const register: Register = (on) => {
               // 下次激活会重新读回 hint；Key 本身已保存。
             }
             try {
-              const data = payloadOf(await ctx.mcp.call('hud', 'plan_quota', {}));
+              const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
               const nextHud = ctx.state.get('hud') as HudState;
               await ctx.state.set('hud', hudAfterQuota(nextHud, data));
               quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
@@ -361,8 +394,8 @@ export const register: Register = (on) => {
       );
     }
 
-    // 底部「最近查询 HH:MM」：只有拿过一次成功结果才有这个时刻（§6.2-2）。
-    if (label) {
+    // 底部「最近查询 HH:MM」：只有拿过一次成功结果才有这个时刻。
+    if (heading) {
       const fetched = formatClock(quota?.fetchedAtMs ?? null);
       if (fetched) {
         quotaChildren.push(
@@ -388,7 +421,7 @@ export const register: Register = (on) => {
             await ctx.state.set('hud', hudAfterStats(nextHud, { ok: false, reason: 'mcp' }));
           }
           try {
-            const data = payloadOf(await ctx.mcp.call('hud', 'plan_quota', {}));
+            const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
             const nextHud = ctx.state.get('hud') as HudState;
             await ctx.state.set('hud', hudAfterQuota(nextHud, data));
             quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
@@ -429,9 +462,12 @@ export const register: Register = (on) => {
       gap: '4',
       children: [
         Text({ size: 'lg', weight: 'semibold', children: '会话状态' }),
-        Text({ size: 'sm', tone: 'secondary', children: '本会话的用量与 MiniMax 套餐额度。' }),
+        Text({ size: 'sm', tone: 'secondary', children: '本会话的用量与当前 provider 的套餐额度。' }),
         Box({ direction: 'column', border: true, radius: 'md', padding: '4', gap: '3', children: usageChildren }),
-        Box({ direction: 'column', border: true, radius: 'md', padding: '4', gap: '3', children: quotaChildren }),
+        // 未注册的 provider 整组隐藏，而不是画一张空卡片。
+        quotaNote === 'no-provider'
+          ? null
+          : Box({ direction: 'column', border: true, radius: 'md', padding: '4', gap: '3', children: quotaChildren }),
         Box({ direction: 'column', border: true, radius: 'md', padding: '4', gap: '2', children: recentChildren }),
         await next(),
       ],
@@ -451,17 +487,23 @@ export const register: Register = (on) => {
       } else if (hud.status === 'stale') {
         row.push(tag('none', '—'));
       }
-      // 没有 Key 时额度段整段隐藏；失败原因记在 `quotaNote`，上一次成功的对象只在临时故障时保留。
+      // 没有 Key / 未注册 provider 时额度段整段隐藏；失败原因记在 `quotaNote`。
       const quotaNote = String(hud.quotaNote ?? '');
-      const quotaView = quotaNote === 'no-key' ? null : hud.quota;
-      const label = quotaLabel(quotaView);
+      const hiddenQuota = quotaNote === 'no-key' || quotaNote === 'no-provider';
+      const quotaView = hiddenQuota ? null : hud.quota;
+      const windows = quotaWindows(quotaView, 2);
       if (quotaNote === 'unauthorized') {
         // Key 失效时上一次的百分比不能再以「当前值」示人，只留一个危险标记（§8）。
         row.push(Tag({ key: 'quota-invalid', label: 'Key 失效', tone: 'danger' }));
-      } else if (label) {
-        row.push(tag('quota', label, quotaNeedsWarning(quotaView)));
-        // 网络或解析失败时数字仍是上次的，必须显式说明它已经过期（§8）。
-        if (quotaNote === 'network' || quotaNote === 'parse') row.push(tag('quota-stale', '额度过期'));
+      } else if (windows.length > 0) {
+        // 只画前两个窗口；短名来自窗口 id，不用服务器 label。
+        for (const slot of windows) {
+          row.push(tag(`quota-${slot.id}`, windowTagLabel(slot), windowNeedsWarning(slot)));
+        }
+        // 网络 / 解析 / 配置读取失败时数字仍是上次的，必须显式说明它已经过期（§8）。
+        if (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io') {
+          row.push(tag('quota-stale', '额度过期'));
+        }
       }
       if (hud.status === 'stale') row.push(tag('stale', '过期'));
     } else if (hud.status === 'failed') {
