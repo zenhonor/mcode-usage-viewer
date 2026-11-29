@@ -1,0 +1,405 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { configNameOf, detectProvider, fetchProviderQuota } from './providers.mjs';
+
+const OC_KEY = 'oc_sk_test_0000000000000000';
+const ZAI_KEY = 'zai_test_000000000000000000';
+const MINIMAX_CONFIG_KEY = 'sk-cp-test-0000000000000003';
+const MINIMAX_STORED_KEY = 'sk-cp-test-0000000000000001';
+
+// Measured 2026-11-30, copied verbatim from the v2 addendum.
+const OPENCODE_PAYLOAD = {
+  usage: {
+    rolling: { status: 'ok', percent: 9, resetsAt: '2026-11-29T17:56:51.000Z' },
+    weekly: { status: 'ok', percent: 20, resetsAt: '2026-11-30T00:00:00.000Z' },
+    monthly: { status: 'ok', percent: 10, resetsAt: '2026-12-26T14:20:32.000Z' },
+  },
+};
+
+const ZAI_PAYLOAD = {
+  code: 200,
+  msg: 'Operation successful',
+  data: {
+    limits: [
+      { type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage: 9, nextResetTime: 1795983855911 },
+      { type: 'TOKENS_LIMIT', unit: 6, number: 1, percentage: 93, nextResetTime: 1796178699984 },
+      {
+        type: 'TIME_LIMIT',
+        unit: 5,
+        number: 1,
+        usage: 4000,
+        currentValue: 524,
+        remaining: 3476,
+        percentage: 13,
+        nextResetTime: 1797174108984,
+      },
+    ],
+    level: 'max',
+  },
+};
+
+const MINIMAX_PAYLOAD = {
+  model_remains: [
+    {
+      model_name: 'general',
+      current_interval_remaining_percent: 91,
+      current_weekly_remaining_percent: 80,
+      end_time: 1795960000000,
+      weekly_end_time: 1796400000000,
+    },
+  ],
+};
+
+const DEFAULT_CONFIG = `provider:
+  minimax:
+    options:
+      apiKey: ${MINIMAX_CONFIG_KEY}
+custom_provider:
+  opencode-go:
+    kind: custom
+    options:
+      baseURL: https://opencode.ai/inference/go/openai/v1
+      apiKey: ${OC_KEY}
+  zai:
+    kind: custom
+    options:
+      baseURL: https://api.z.ai/api/monitor/usage/quota/limit
+      apiKey: ${ZAI_KEY}
+`;
+
+async function withConfig(run, config = DEFAULT_CONFIG) {
+  const dir = mkdtempSync(join(tmpdir(), 'hud-providers-'));
+  const env = { MINIMAX_DATA_DIR: dir };
+  writeFileSync(join(dir, 'config.yaml'), config);
+  try {
+    return await run(env);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function stubFetch(payload, { status = 200 } = {}) {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url, init });
+    return { status, ok: status >= 200 && status < 300, json: async () => payload };
+  };
+  impl.calls = calls;
+  return impl;
+}
+
+test('detectProvider splits the source-qualified model at the first slash', () => {
+  assert.equal(
+    detectProvider('custom_provider:opencode-go/deepseek-v4.1-flash'),
+    'custom_provider:opencode-go',
+  );
+  assert.equal(detectProvider('minimax/MiniMax-M3'), 'minimax');
+  assert.equal(detectProvider('model-without-provider'), '');
+  assert.equal(detectProvider('/model'), '');
+  assert.equal(detectProvider(''), '');
+  assert.equal(detectProvider(undefined), '');
+});
+
+test('configNameOf strips only the custom_provider prefix', () => {
+  assert.deepEqual(configNameOf('custom_provider:opencode-go'), {
+    section: 'custom_provider',
+    name: 'opencode-go',
+  });
+  assert.deepEqual(configNameOf('minimax'), { section: 'provider', name: 'minimax' });
+  assert.deepEqual(configNameOf(''), { section: 'provider', name: '' });
+});
+
+test('opencode-go maps rolling/weekly/monthly to 5h/week/month', async () => {
+  const fetchImpl = stubFetch(OPENCODE_PAYLOAD);
+  const result = await withConfig((env) =>
+    fetchProviderQuota({
+      model: 'custom_provider:opencode-go/deepseek-v4.1-flash',
+      env,
+      fetchImpl,
+      now: () => 1795974300000,
+    }),
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(result.provider, 'custom_provider:opencode-go');
+  assert.equal(result.label, 'OpenCode Go');
+  assert.equal(result.plan, null);
+  assert.deepEqual(
+    result.windows.map((window) => window.id),
+    ['5h', 'week', 'month'],
+  );
+  assert.deepEqual(
+    result.windows.map((window) => window.label),
+    ['5 小时', '周', '月'],
+  );
+  assert.deepEqual(
+    result.windows.map((window) => window.remainingPercent),
+    [91, 80, 90],
+  );
+  assert.deepEqual(
+    result.windows.map((window) => window.usedPercent),
+    [9, 20, 10],
+  );
+  assert.equal(result.windows[0].resetAtMs, Date.parse('2026-11-29T17:56:51.000Z'));
+  assert.equal(result.windows[1].resetAtMs, Date.parse('2026-11-30T00:00:00.000Z'));
+  assert.equal(result.windows[2].resetAtMs, Date.parse('2026-12-26T14:20:32.000Z'));
+  assert.equal(result.fetchedAtMs, 1795974300000);
+
+  assert.equal(fetchImpl.calls.length, 1);
+  assert.equal(fetchImpl.calls[0].url, 'https://opencode.ai/zen/go/v1/usage');
+  assert.equal(fetchImpl.calls[0].init.headers.Authorization, `Bearer ${OC_KEY}`);
+});
+
+test('zai maps token limits and the monthly tool limit, and keeps the plan level', async () => {
+  const fetchImpl = stubFetch(ZAI_PAYLOAD);
+  const result = await withConfig((env) =>
+    fetchProviderQuota({
+      model: 'custom_provider:zai/glm-4.6',
+      env,
+      fetchImpl,
+      now: () => 7,
+    }),
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(result.provider, 'custom_provider:zai');
+  assert.equal(result.label, 'Zai GLM');
+  assert.equal(result.plan, 'max');
+  assert.deepEqual(
+    result.windows.map((window) => window.id),
+    ['5h', 'week', 'tools'],
+  );
+  assert.deepEqual(
+    result.windows.map((window) => window.remainingPercent),
+    [91, 7, 87],
+  );
+  assert.equal(result.windows[2].label, '工具调用');
+  assert.equal(result.windows[0].resetAtMs, 1795983855911);
+  assert.equal(result.windows[1].resetAtMs, 1796178699984);
+  assert.equal(result.windows[2].resetAtMs, 1797174108984);
+  assert.equal(result.fetchedAtMs, 7);
+  assert.equal(fetchImpl.calls[0].url, 'https://api.z.ai/api/monitor/usage/quota/limit');
+  assert.equal(fetchImpl.calls[0].init.headers.Authorization, `Bearer ${ZAI_KEY}`);
+});
+
+test('zai derives the tool window from currentValue/usage and falls back to percentage', async () => {
+  await withConfig(async (env) => {
+    const derived = await fetchProviderQuota({
+      model: 'custom_provider:zai/glm-4.6',
+      env,
+      fetchImpl: stubFetch({
+        data: {
+          limits: [
+            {
+              type: 'TIME_LIMIT',
+              unit: 5,
+              usage: 4000,
+              currentValue: 1000,
+              percentage: 99,
+              nextResetTime: 1797174108984,
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(derived.ok, true);
+    assert.equal(derived.windows[0].id, 'tools');
+    assert.equal(derived.windows[0].usedPercent, 25);
+    assert.equal(derived.windows[0].remainingPercent, 75);
+
+    const fallback = await fetchProviderQuota({
+      model: 'custom_provider:zai/glm-4.6',
+      env,
+      fetchImpl: stubFetch({
+        data: { limits: [{ type: 'TIME_LIMIT', unit: 5, percentage: 13 }] },
+      }),
+    });
+    assert.equal(fallback.ok, true);
+    assert.equal(fallback.windows[0].usedPercent, 13);
+    assert.equal(fallback.windows[0].resetAtMs, null);
+  });
+});
+
+test('minimax uses the stored key and treats upstream values as remaining', async () => {
+  const fetchImpl = stubFetch(MINIMAX_PAYLOAD);
+  const result = await withConfig((env) =>
+    fetchProviderQuota({
+      model: 'minimax/MiniMax-M3',
+      storedKey: MINIMAX_STORED_KEY,
+      env,
+      fetchImpl,
+      now: () => 99,
+    }),
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(result.provider, 'minimax');
+  assert.equal(result.label, 'MiniMax');
+  assert.equal(result.plan, null);
+  assert.deepEqual(
+    result.windows.map((window) => window.id),
+    ['5h', 'week'],
+  );
+  assert.deepEqual(
+    result.windows.map((window) => window.usedPercent),
+    [9, 20],
+  );
+  assert.deepEqual(
+    result.windows.map((window) => window.remainingPercent),
+    [91, 80],
+  );
+  assert.equal(result.windows[0].resetAtMs, 1795960000000);
+  assert.equal(result.windows[1].resetAtMs, 1796400000000);
+  assert.equal(fetchImpl.calls[0].url, 'https://api.minimaxi.com/v1/token_plan/remains');
+  assert.equal(fetchImpl.calls[0].init.headers.Authorization, `Bearer ${MINIMAX_STORED_KEY}`);
+});
+
+test('minimax falls back to the app-config key when the stored key is a placeholder', async () => {
+  const fetchImpl = stubFetch(MINIMAX_PAYLOAD);
+  const result = await withConfig((env) =>
+    fetchProviderQuota({
+      model: 'minimax/MiniMax-M3',
+      storedKey: 'sk-xxx',
+      env,
+      fetchImpl,
+    }),
+  );
+
+  assert.equal(result.ok, true);
+  assert.equal(fetchImpl.calls[0].init.headers.Authorization, `Bearer ${MINIMAX_CONFIG_KEY}`);
+});
+
+test('opencode-go drops the reset time for an untouched window and skips bad percentages', async () => {
+  const fetchImpl = stubFetch({
+    usage: {
+      rolling: { status: 'ok', percent: 0, resetsAt: '2026-11-29T17:56:51.000Z' },
+      weekly: { status: 'ok', percent: 5, resetsAt: '2026-11-30T00:00:00.000Z' },
+      monthly: { status: 'ok', percent: '10', resetsAt: '2026-12-26T14:20:32.000Z' },
+    },
+  });
+  const result = await withConfig((env) =>
+    fetchProviderQuota({ model: 'custom_provider:opencode-go/x', env, fetchImpl }),
+  );
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(
+    result.windows.map((window) => window.id),
+    ['5h', 'week'],
+  );
+  assert.equal(result.windows[0].usedPercent, 0);
+  assert.equal(result.windows[0].remainingPercent, 100);
+  assert.equal(result.windows[0].resetAtMs, null);
+  assert.equal(result.windows[1].resetAtMs, Date.parse('2026-11-30T00:00:00.000Z'));
+});
+
+test('unknown payload shapes report parse', async () => {
+  await withConfig(async (env) => {
+    const opencode = await fetchProviderQuota({
+      model: 'custom_provider:opencode-go/x',
+      env,
+      fetchImpl: stubFetch({ usage: {} }),
+    });
+    assert.deepEqual(opencode, { ok: false, reason: 'parse' });
+
+    const zai = await fetchProviderQuota({
+      model: 'custom_provider:zai/glm-4.6',
+      env,
+      fetchImpl: stubFetch({ code: 200, data: { limits: 'nope' } }),
+    });
+    assert.deepEqual(zai, { ok: false, reason: 'parse' });
+
+    const minimax = await fetchProviderQuota({
+      model: 'minimax/MiniMax-M3',
+      storedKey: MINIMAX_STORED_KEY,
+      env,
+      fetchImpl: stubFetch({ model_remains: [] }),
+    });
+    assert.deepEqual(minimax, { ok: false, reason: 'parse' });
+  });
+});
+
+test('401 and 403 report unauthorized', async () => {
+  await withConfig(async (env) => {
+    for (const status of [401, 403]) {
+      const result = await fetchProviderQuota({
+        model: 'custom_provider:opencode-go/x',
+        env,
+        fetchImpl: stubFetch({}, { status }),
+      });
+      assert.deepEqual(result, { ok: false, reason: 'unauthorized' });
+    }
+  });
+});
+
+test('a thrown fetch or a non-2xx response reports network', async () => {
+  await withConfig(async (env) => {
+    const thrown = await fetchProviderQuota({
+      model: 'custom_provider:zai/glm-4.6',
+      env,
+      fetchImpl: async () => {
+        throw new Error('offline');
+      },
+    });
+    assert.deepEqual(thrown, { ok: false, reason: 'network' });
+
+    const failed = await fetchProviderQuota({
+      model: 'custom_provider:zai/glm-4.6',
+      env,
+      fetchImpl: stubFetch({}, { status: 500 }),
+    });
+    assert.deepEqual(failed, { ok: false, reason: 'network' });
+  });
+});
+
+test('an unknown provider reports no-provider without calling the network', async () => {
+  let called = false;
+  const result = await fetchProviderQuota({
+    model: 'anthropic/claude',
+    env: {},
+    fetchImpl: () => {
+      called = true;
+      throw new Error('must not fetch');
+    },
+  });
+  assert.deepEqual(result, { ok: false, reason: 'no-provider' });
+  assert.equal(called, false);
+});
+
+test('placeholder-only or missing keys report no-key without calling the network', async () => {
+  await withConfig(async (env) => {
+    let called = false;
+    const fetchImpl = () => {
+      called = true;
+      throw new Error('must not fetch');
+    };
+
+    const minimax = await fetchProviderQuota({
+      model: 'minimax/MiniMax-M3',
+      storedKey: 'sk-xxx',
+      env,
+      fetchImpl,
+    });
+    assert.deepEqual(minimax, { ok: false, reason: 'no-key' });
+
+    assert.deepEqual(
+      await fetchProviderQuota({ model: '', env, fetchImpl }),
+      { ok: false, reason: 'no-provider' },
+    );
+    assert.equal(called, false);
+  }, 'provider:\n  minimax:\n    options:\n      apiKey: sk-xxx\n');
+
+  await withConfig(async (env) => {
+    const result = await fetchProviderQuota({
+      model: 'custom_provider:zai/glm-4.6',
+      env,
+      fetchImpl: () => {
+        throw new Error('must not fetch');
+      },
+    });
+    assert.deepEqual(result, { ok: false, reason: 'no-key' });
+  }, 'logLevel: info\n');
+});
