@@ -258,6 +258,144 @@ test('minimax uses the stored key and treats upstream values as remaining', asyn
   assert.equal(fetchImpl.calls[0].init.headers.Authorization, `Bearer ${MINIMAX_STORED_KEY}`);
 });
 
+test('the minimax endpoint follows the stored region', async () => {
+  await withConfig(async (env) => {
+    const cases = [
+      ['cn', 'https://api.minimaxi.com/v1/token_plan/remains'],
+      ['global', 'https://api.minimax.io/v1/token_plan/remains'],
+      // 未知区域沿用 cn，和 `readConfig` 的归一化一致。
+      ['weird', 'https://api.minimaxi.com/v1/token_plan/remains'],
+    ];
+    for (const [region, expected] of cases) {
+      const fetchImpl = stubFetch(MINIMAX_PAYLOAD);
+      const result = await fetchProviderQuota({
+        model: 'minimax/MiniMax-M3',
+        storedKey: MINIMAX_STORED_KEY,
+        region,
+        env,
+        fetchImpl,
+      });
+      assert.equal(result.ok, true, `region ${region} should still parse`);
+      assert.equal(fetchImpl.calls[0].url, expected, `region ${region} picks its own host`);
+    }
+  });
+});
+
+test('a foreign stored key never reaches the MiniMax endpoint', async () => {
+  // 本机真实发生过：`oc_sk_…`（OpenCode 的 Key）被粘进 v1 的 MiniMax 表单，随后被发往
+  // api.minimaxi.com。存下来的 Key 现在必须先是 MiniMax 的形状。
+  await withConfig(
+    async (env) => {
+      for (const storedKey of [OC_KEY, 'a'.repeat(49)]) {
+        const fetchImpl = stubFetch(MINIMAX_PAYLOAD);
+        const result = await fetchProviderQuota({
+          model: 'minimax/MiniMax-M3',
+          storedKey,
+          env,
+          fetchImpl,
+        });
+        assert.equal(fetchImpl.calls.length, 0, 'a foreign key must not trigger a request');
+        assert.deepEqual(result, { ok: false, reason: 'no-key', provider: 'minimax', label: 'MiniMax' });
+      }
+    },
+    'logLevel: info\n',
+  );
+});
+
+test('minimax maps a business login error to unauthorized and any other business error to parse', async () => {
+  await withConfig(async (env) => {
+    const login = await fetchProviderQuota({
+      model: 'minimax/MiniMax-M3',
+      storedKey: MINIMAX_STORED_KEY,
+      env,
+      fetchImpl: stubFetch({
+        base_resp: { status_code: 1004, status_msg: 'login fail' },
+        model_remains: [{ current_interval_remaining_percent: 91 }],
+      }),
+    });
+    assert.deepEqual(login, {
+      ok: false,
+      reason: 'unauthorized',
+      provider: 'minimax',
+      label: 'MiniMax',
+    });
+
+    const other = await fetchProviderQuota({
+      model: 'minimax/MiniMax-M3',
+      storedKey: MINIMAX_STORED_KEY,
+      env,
+      fetchImpl: stubFetch({
+        base_resp: { status_code: 1004, status_msg: 'invalid params' },
+        model_remains: [{ current_interval_remaining_percent: 91 }],
+      }),
+    });
+    assert.deepEqual(other, { ok: false, reason: 'parse', provider: 'minimax', label: 'MiniMax' });
+
+    const ok = await fetchProviderQuota({
+      model: 'minimax/MiniMax-M3',
+      storedKey: MINIMAX_STORED_KEY,
+      env,
+      fetchImpl: stubFetch({
+        base_resp: { status_code: 0, status_msg: 'success' },
+        model_remains: [{ current_interval_remaining_percent: 91 }],
+      }),
+    });
+    assert.equal(ok.ok, true);
+  });
+});
+
+test('minimax derives the remaining percentage from counts when percentages are absent', async () => {
+  await withConfig(async (env) => {
+    const result = await fetchProviderQuota({
+      model: 'minimax/MiniMax-M3',
+      storedKey: MINIMAX_STORED_KEY,
+      env,
+      fetchImpl: stubFetch({
+        model_remains: [
+          {
+            model_name: 'general',
+            current_interval_total_count: 1000,
+            current_interval_usage_count: 400,
+            current_weekly_total_count: 10000,
+            current_weekly_usage_count: 1700,
+            end_time: 1795960000000,
+            weekly_end_time: 1796400000000,
+          },
+        ],
+      }),
+      now: () => 11,
+    });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(
+      result.windows.map((window) => window.remainingPercent),
+      [60, 83],
+    );
+    assert.equal(result.windows[0].resetAtMs, 1795960000000);
+
+    const zero = await fetchProviderQuota({
+      model: 'minimax/MiniMax-M3',
+      storedKey: MINIMAX_STORED_KEY,
+      env,
+      fetchImpl: stubFetch({
+        model_remains: [
+          {
+            current_interval_total_count: 1000,
+            current_interval_usage_count: 400,
+            current_weekly_total_count: 0,
+            current_weekly_usage_count: 0,
+          },
+        ],
+      }),
+    });
+    assert.deepEqual(
+      zero.windows.map((window) => window.id),
+      ['5h'],
+    );
+    assert.equal(zero.windows[0].remainingPercent, 60);
+  });
+});
+
 test('minimax falls back to the app-config key when the stored key is a placeholder', async () => {
   const fetchImpl = stubFetch(MINIMAX_PAYLOAD);
   const result = await withConfig((env) =>
@@ -303,14 +441,24 @@ test('unknown payload shapes report parse', async () => {
       env,
       fetchImpl: stubFetch({ usage: {} }),
     });
-    assert.deepEqual(opencode, { ok: false, reason: 'parse' });
+    assert.deepEqual(opencode, {
+      ok: false,
+      reason: 'parse',
+      provider: 'custom_provider:opencode-go',
+      label: 'OpenCode Go',
+    });
 
     const zai = await fetchProviderQuota({
       model: 'custom_provider:zai/glm-4.6',
       env,
       fetchImpl: stubFetch({ code: 200, data: { limits: 'nope' } }),
     });
-    assert.deepEqual(zai, { ok: false, reason: 'parse' });
+    assert.deepEqual(zai, {
+      ok: false,
+      reason: 'parse',
+      provider: 'custom_provider:zai',
+      label: 'Zai GLM',
+    });
 
     const minimax = await fetchProviderQuota({
       model: 'minimax/MiniMax-M3',
@@ -318,7 +466,7 @@ test('unknown payload shapes report parse', async () => {
       env,
       fetchImpl: stubFetch({ model_remains: [] }),
     });
-    assert.deepEqual(minimax, { ok: false, reason: 'parse' });
+    assert.deepEqual(minimax, { ok: false, reason: 'parse', provider: 'minimax', label: 'MiniMax' });
   });
 });
 
@@ -330,13 +478,19 @@ test('401 and 403 report unauthorized', async () => {
         env,
         fetchImpl: stubFetch({}, { status }),
       });
-      assert.deepEqual(result, { ok: false, reason: 'unauthorized' });
+      assert.deepEqual(result, {
+        ok: false,
+        reason: 'unauthorized',
+        provider: 'custom_provider:opencode-go',
+        label: 'OpenCode Go',
+      });
     }
   });
 });
 
 test('a thrown fetch or a non-2xx response reports network', async () => {
   await withConfig(async (env) => {
+    const zaiFailure = { ok: false, reason: 'network', provider: 'custom_provider:zai', label: 'Zai GLM' };
     const thrown = await fetchProviderQuota({
       model: 'custom_provider:zai/glm-4.6',
       env,
@@ -344,14 +498,14 @@ test('a thrown fetch or a non-2xx response reports network', async () => {
         throw new Error('offline');
       },
     });
-    assert.deepEqual(thrown, { ok: false, reason: 'network' });
+    assert.deepEqual(thrown, zaiFailure);
 
     const failed = await fetchProviderQuota({
       model: 'custom_provider:zai/glm-4.6',
       env,
       fetchImpl: stubFetch({}, { status: 500 }),
     });
-    assert.deepEqual(failed, { ok: false, reason: 'network' });
+    assert.deepEqual(failed, zaiFailure);
   });
 });
 
@@ -365,7 +519,20 @@ test('an unknown provider reports no-provider without calling the network', asyn
       throw new Error('must not fetch');
     },
   });
-  assert.deepEqual(result, { ok: false, reason: 'no-provider' });
+  // 未注册的 provider 也带着自己的标识回来，详情页据此隐藏额度与 Key 表单。
+  assert.deepEqual(result, { ok: false, reason: 'no-provider', provider: 'anthropic', label: '' });
+  assert.equal(called, false);
+
+  // 模型本身不可解析时 provider 才允许是空串。
+  const unparsable = await fetchProviderQuota({
+    model: 'no-slash',
+    env: {},
+    fetchImpl: () => {
+      called = true;
+      throw new Error('must not fetch');
+    },
+  });
+  assert.deepEqual(unparsable, { ok: false, reason: 'no-provider', provider: '', label: '' });
   assert.equal(called, false);
 });
 
@@ -383,12 +550,14 @@ test('placeholder-only or missing keys report no-key without calling the network
       env,
       fetchImpl,
     });
-    assert.deepEqual(minimax, { ok: false, reason: 'no-key' });
+    assert.deepEqual(minimax, { ok: false, reason: 'no-key', provider: 'minimax', label: 'MiniMax' });
 
-    assert.deepEqual(
-      await fetchProviderQuota({ model: '', env, fetchImpl }),
-      { ok: false, reason: 'no-provider' },
-    );
+    assert.deepEqual(await fetchProviderQuota({ model: '', env, fetchImpl }), {
+      ok: false,
+      reason: 'no-provider',
+      provider: '',
+      label: '',
+    });
     assert.equal(called, false);
   }, 'provider:\n  minimax:\n    options:\n      apiKey: sk-xxx\n');
 
@@ -400,6 +569,6 @@ test('placeholder-only or missing keys report no-key without calling the network
         throw new Error('must not fetch');
       },
     });
-    assert.deepEqual(result, { ok: false, reason: 'no-key' });
+    assert.deepEqual(result, { ok: false, reason: 'no-key', provider: 'custom_provider:zai', label: 'Zai GLM' });
   }, 'logLevel: info\n');
 });

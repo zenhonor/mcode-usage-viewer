@@ -117,7 +117,7 @@ test('the bundled declaration resolves from both the json directory and the pack
 
 test('get_config starts empty and set_config stores a masked key', async () => {
   const dataDir = freshConfigDir();
-  const key = 'sk-cp-test-abcdefghijkl';
+  const key = 'sk-cp-test-abcdefghijklmnop';
   try {
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
       { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_config', arguments: {} } },
@@ -129,7 +129,7 @@ test('get_config starts empty and set_config stores a masked key', async () => {
     assert.deepEqual(toolPayload(repliesById.get(1)), { ok: true, hasKey: false, keyHint: '', region: 'cn' });
 
     const saved = toolPayload(repliesById.get(2));
-    assert.deepEqual(saved, { ok: true, hasKey: true, keyHint: 'sk-cp-…ijkl', region: 'global' });
+    assert.deepEqual(saved, { ok: true, hasKey: true, keyHint: 'sk-cp-…mnop', region: 'global' });
     assert.ok(!saved.keyHint.includes('abcdefghij'));
 
     assert.deepEqual(toolPayload(repliesById.get(3)), saved);
@@ -140,7 +140,7 @@ test('get_config starts empty and set_config stores a masked key', async () => {
 
 test('set_config with only a region keeps the stored key', async () => {
   const dataDir = freshConfigDir();
-  const key = 'sk-cp-region-keep-0001';
+  const key = 'sk-cp-region-keep-00000001';
   const configFile = join(dataDir, 'v2', 'plugin-data', 'session-hud', 'config.json');
   try {
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
@@ -163,7 +163,7 @@ test('set_config with only a region keeps the stored key', async () => {
     assert.equal(after.region, 'global');
 
     const onDisk = JSON.parse(readFileSync(configFile, 'utf8'));
-    assert.equal(onDisk.subscriptionKey, key);
+    assert.equal(onDisk.keys.minimax, key);
     assert.equal(onDisk.region, 'global');
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
@@ -174,7 +174,7 @@ test('set_config clears the stored key only for an explicit empty string', async
   const dataDir = freshConfigDir();
   try {
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
-      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_config', arguments: { subscriptionKey: 'sk-cp-clear-me-9999', region: 'cn' } } },
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_config', arguments: { subscriptionKey: 'sk-cp-clear-me-000000000000', region: 'cn' } } },
       { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'set_config', arguments: { subscriptionKey: '' } } },
       { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_config', arguments: {} } },
     ]);
@@ -197,7 +197,12 @@ test('provider_quota reports no-provider without a key or a network call', async
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
       { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'provider_quota', arguments: { model: 'acme/whatever' } } },
     ]);
-    assert.deepEqual(toolPayload(replies[0]), { ok: false, reason: 'no-provider' });
+    assert.deepEqual(toolPayload(replies[0]), {
+      ok: false,
+      reason: 'no-provider',
+      provider: 'acme',
+      label: '',
+    });
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
@@ -216,7 +221,36 @@ test('provider_quota reports no-key when config.yaml holds no usable key', async
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
       { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'provider_quota', arguments: { model: 'custom_provider:opencode-go/x' } } },
     ]);
-    assert.deepEqual(toolPayload(replies[0]), { ok: false, reason: 'no-key' });
+    assert.deepEqual(toolPayload(replies[0]), {
+      ok: false,
+      reason: 'no-key',
+      provider: 'custom_provider:opencode-go',
+      label: 'OpenCode Go',
+    });
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('set_config rejects another provider\'s key and keeps the stored MiniMax key', async () => {
+  const dataDir = freshConfigDir();
+  const key = 'sk-cp-keep-me-000000000000';
+  try {
+    const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_config', arguments: { subscriptionKey: key, region: 'cn' } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'set_config', arguments: { subscriptionKey: 'oc_sk_test_0000000000000000' } } },
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_config', arguments: {} } },
+    ]);
+    const repliesById = byId(replies);
+    assert.equal(toolPayload(repliesById.get(1)).hasKey, true);
+
+    const rejected = toolPayload(repliesById.get(2));
+    assert.deepEqual(rejected, { ok: false, reason: 'not-minimax' });
+    assert.equal(repliesById.get(2).result.isError, undefined);
+
+    // 被拒的那次没有写盘：原 Key 仍在。
+    assert.equal(toolPayload(repliesById.get(3)).hasKey, true);
+    assert.equal(toolPayload(repliesById.get(3)).keyHint, 'sk-cp-…0000');
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
@@ -228,7 +262,7 @@ test('set_config reports an io failure instead of a JSON-RPC error', async () =>
     mkdirSync(join(dataDir, 'v2', 'plugin-data'), { recursive: true });
     writeFileSync(join(dataDir, 'v2', 'plugin-data', 'session-hud'), 'not a directory');
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
-      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_config', arguments: { subscriptionKey: 'sk-cp-io-test-1234' } } },
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_config', arguments: { subscriptionKey: 'sk-cp-io-failure-0000000001' } } },
     ]);
     assert.deepEqual(toolPayload(replies[0]), { ok: false, reason: 'io' });
     assert.equal(replies[0].result.isError, undefined);
