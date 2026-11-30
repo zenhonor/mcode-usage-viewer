@@ -1,3 +1,4 @@
 plugin/.minimax-plugin/types/
 node_modules/
 *.log
+.superpowers/
