@@ -496,15 +496,15 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 单行，固定顺序（2026-11-30 用户裁决；窄窗允许自动换行到第二行）：
 
 ```
-[上下文 51%]  [115.2 t/s]  [入 3.6M · 出 24.1k]  [缓存 97%]  [5h 91%]  [周 80%]   ⟨详情⟩
+[上下文 51%]  [TPS 115.2 t/s]  [输入 3.6M · 输出 24.1k]  [缓存 97%]  [5h 91%]  [周 80%]  ⟳  ⓘ
 ```
 
-- 顺序是契约：上下文 → 生成速度 → 入出 → 缓存 → 额度窗口（余额型替换为金额）→ 详情按钮。测试按 `findAll(Tag)` 的 key 序列断言。
-- `Tag` 文案：缓存命中率取整；t/s 一位小数且带单位；上下文取整；token 用 `1.24M / 45.2k / 980`。
+- 顺序是契约：上下文 → TPS → 输入输出 → 缓存 → 额度窗口（余额型替换为金额）→ 刷新按钮 → 详情按钮。测试按 `findAll(Tag)` 与 `findAll(Button)` 的 key 序列断言。
+- `Tag` 文案：缓存命中率取整；TPS 形如 `TPS 115.2 t/s`（一位小数、带单位）；上下文取整；token 用 `1.24M / 45.2k / 980`。
 - tone 规则：命中率 < 30% → warning；上下文 ≥ 70% → warning，≥ 90% → danger；额度窗口剩余 < 10% → warning；`unauthorized` → `Key 失效`（danger）；`stale` 末尾 `过期`（同一行已有「额度过期」时不再叠）。
 - 余额型 provider 显示 `[余额 ¥12.34]` 代替窗口 Tag；`currency` 不认识时显示 `12.34 USD`。
-- 额度/余额/上下文任一无值就整块不画，不留 `—` 占位；`turns === 0` 时仍只有详情按钮。
-- 详情按钮：`icon: 'kanban'`（可用图标集里没有 gauge/chart）。
+- 额度/余额/上下文任一无值就整块不画，不留 `—` 占位；`turns === 0` 时仍保留两个图标。
+- 两个按钮只用图标（`label: ''`）：`refresh` → 立即重取 `session_stats` 与 `provider_quota`；`info` → 打开详情页（可用图标集里没有 gauge/chart，`info` 比 `kanban` 更贴近「详情」）。
 
 ## v3-5 详情页
 
@@ -521,7 +521,7 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 | 场景 | 行为 |
 | --- | --- |
 | `turn.complete` | 重取 `session_stats`（会话树，含子代理），并把 `ctx.session.model` 写进 state |
-| 10 s ticker | 先比 `ctx.session.model`：**变了就无视退避立刻重查额度/余额**；没变则到点才查。退避规则同 v2（5→10→20→30 分钟） |
+| 30 s ticker | 先比 `ctx.session.model`：**变了就无视退避立刻重查额度/余额**；没变则到点才查。退避规则同 v2（5→10→20→30 分钟） |
 | 子代理运行中 | 父会话状态条不会实时跳字，要等本轮结束；这是已知限制，不为它加轮询 |
 | 任一字段缺失 | 该块隐藏，不画 `0`、不画 `—` |
 | 端点 404 / 形态变化 | 回退到备选端点；都失败标「额度过期」并保留上次值 |
@@ -537,7 +537,7 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 
 - `stats.test.mjs`：`turns` 按 `turn_id`、`calls` 按 `msg_id`；`tpsGen` 用 decode、`tpsE2E` 用 request；两层 task 子会话递归且分支会话不计入；`context` 缺失时为 `null`；`components` 求和与 `used` 一致时原样透传。
 - `providers.test.mjs`：8 个 host 的 kind 识别；段名/显示名别名兜底；智谱按 host 选鉴权形态且 401 换形态一次；端点回退后记住命中项；全 401 判 `unauthorized`；6 种余额响应各一条；OpenRouter 零余额判 `parse` 不显示负数。
-- `register.test.tsx`：单行内 6 个 Tag 的 key 序列为 `ctx / tps / io / hit / quota-5h / quota-week`；上下文 70/90 的 tone 切换；余额 Tag；子代理三行；t/s 一位小数；无 provider 时额度整块不出；`quotaDue` 在模型变化时无视退避。
+- `register.test.tsx`：单行内 6 个 Tag 的 key 序列为 `ctx / tps / io / hit / quota-5h / quota-week`，按钮序列为 `refresh / open`；上下文 70/90 的 tone 切换；余额 Tag；子代理三行；t/s 一位小数；无 provider 时额度整块不出；`quotaDue` 在模型变化时无视退避。
 
 ## v3-9 验收
 

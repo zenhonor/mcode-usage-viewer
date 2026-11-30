@@ -102,7 +102,7 @@ test('idle keeps the detail button and hides every number', async () => {
     site: 'above-prompt',
     state: { hud: { status: 'idle', totals: null, quota: null, note: '' } },
   });
-  expect(find(site, { label: '详情' })).toBeDefined();
+  expect(find(site, { key: 'open' })).toBeDefined();
   expect(find(site, { text: /缓存/ })).toBe(undefined);
 });
 
@@ -118,16 +118,18 @@ test('ok renders one row in the fixed order', async () => {
       return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
     },
   });
-  // 顺序是用户指定的：上下文 → 生成速度 → 入出 → 缓存 → 额度窗口 →（详情按钮）。
+  // 顺序是用户指定的：上下文 → TPS → 输入输出 → 缓存 → 额度窗口 → 刷新/详情。
   const keys = findAll(site, { type: 'Tag' }).map((node) => (node.node as { key?: string }).key);
   expect(keys).toEqual(['ctx', 'tps', 'io', 'hit', 'quota-5h', 'quota-week']);
+  const buttons = findAll(site, { type: 'Button' }).map((node) => (node.node as { key?: string }).key);
+  expect(buttons).toEqual(['refresh', 'open']);
   expect(find(site, { text: '上下文 12%' })).toBeDefined();
-  expect(find(site, { text: '18.2 t/s' })).toBeDefined();
-  expect(find(site, { text: '入 10.0k · 出 200' })).toBeDefined();
+  expect(find(site, { text: 'TPS 18.2 t/s' })).toBeDefined();
+  expect(find(site, { text: '输入 10.0k · 输出 200' })).toBeDefined();
   expect(find(site, { text: '缓存 90%' })).toBeDefined();
   expect(find(site, { text: '5h 62%' })).toBeDefined();
   expect(find(site, { text: '周 83%' })).toBeDefined();
-  expect(find(site, { label: '详情' })).toBeDefined();
+  expect(find(site, { key: 'open' })).toBeDefined();
 });
 
 test('a context under 70% needs no tone, 70% and 90% do', async () => {
@@ -194,7 +196,7 @@ test('failed shows a placeholder and the detail button', async () => {
     state: { hud: { status: 'failed', totals: null, quota: null, note: 'db-missing' } },
   });
   expect(find(site, { text: '—' })).toBeDefined();
-  expect(find(site, { label: '详情' })).toBeDefined();
+  expect(find(site, { key: 'open' })).toBeDefined();
 });
 
 test('format helpers follow the spec', () => {

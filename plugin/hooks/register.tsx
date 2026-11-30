@@ -145,9 +145,9 @@ export const register: Register = (on) => {
     // by `ctx` is not available either — `ctx` must not be passed to a helper (the validator
     // rejects any `ctx` reference that is not `ctx.<domain>.<method>`), so it cannot be a key.
     //
-    // 10 秒一拍只是为了「切模型后立刻跟上」：没切模型时这一拍只做一次字符串比较，不发请求；
+    // 30 秒一拍只是为了「切模型后跟上」：没切模型时这一拍只做一次字符串比较，不发请求；
     // 切了模型就无视退避，马上查新 provider 的额度。
-    ctx.clock.every(10_000, async () => {
+    ctx.clock.every(30_000, async () => {
       const model = String(ctx.session.model ?? '');
       if (!quotaDue(ctx.clock.now(), nextQuotaAt, model !== lastModel)) return;
       try {
@@ -616,8 +616,8 @@ export const register: Register = (on) => {
         if (totals.context) {
           row.push(tag('ctx', `上下文 ${Math.round(totals.context.percent)}%`, contextTone(totals.context.percent)));
         }
-        row.push(tag('tps', formatTps(totals.tpsGen)));
-        row.push(tag('io', `入 ${formatCount(totals.input + totals.cacheRead)} · 出 ${formatCount(totals.output)}`));
+        row.push(tag('tps', `TPS ${formatTps(totals.tpsGen)}`));
+        row.push(tag('io', `输入 ${formatCount(totals.input + totals.cacheRead)} · 输出 ${formatCount(totals.output)}`));
         row.push(tag('hit', `缓存 ${Math.round(totals.hitRate)}%`, hitTone(totals.hitRate)));
       } else if (hud.status === 'stale') {
         row.push(tag('none', '—'));
@@ -652,11 +652,43 @@ export const register: Register = (on) => {
       row.push(tag('none', '—'));
     }
 
+    // 两个只有图标的按钮：先刷新、再详情。空 label 由宿主按「纯图标按钮」渲染。
     row.push(
       Button({
+        key: 'refresh',
+        label: '',
+        icon: 'refresh',
+        variant: 'plain',
+        onPress: async () => {
+          try {
+            const data = payloadOf(await ctx.mcp.call('hud', 'session_stats', { sessionId: ctx.session.id }));
+            const nextHud = ctx.state.get('hud') as HudState;
+            await ctx.state.set('hud', hudAfterStats(nextHud, data));
+          } catch {
+            const nextHud = ctx.state.get('hud') as HudState;
+            await ctx.state.set('hud', hudAfterStats(nextHud, { ok: false, reason: 'mcp' }));
+          }
+          try {
+            const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
+            const nextHud = ctx.state.get('hud') as HudState;
+            await ctx.state.set('hud', hudAfterQuota(nextHud, data));
+            await ctx.state.set('provider', providerOfResult(data, ctx.session.model));
+            quotaDelayMs = nextQuotaDelay(quotaDelayMs, data);
+            nextQuotaAt = ctx.clock.now() + quotaDelayMs;
+            lastModel = String(ctx.session.model ?? '');
+          } catch {
+            const nextHud = ctx.state.get('hud') as HudState;
+            await ctx.state.set('hud', hudAfterQuota(nextHud, { ok: false, reason: 'network' }));
+            await ctx.state.set('provider', providerIdOf(ctx.session.model));
+            quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
+            nextQuotaAt = ctx.clock.now() + quotaDelayMs;
+          }
+        },
+      }),
+      Button({
         key: 'open',
-        label: '详情',
-        icon: 'kanban',
+        label: '',
+        icon: 'info',
         variant: 'plain',
         onPress: () => ctx.ui.open({ id: 'mcode-usage-viewer', title: '会话状态', focus: true }),
       }),
