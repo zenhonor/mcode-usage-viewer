@@ -18,6 +18,8 @@ import {
 } from './format';
 import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult, quotaDue } from './hud';
 import type { HudState, Totals } from './hud';
+import { updateAfterCheck, updateAfterStatus, updateChecking } from './update';
+import type { UpdateState } from './update';
 
 export { state } from './state';
 
@@ -54,6 +56,14 @@ function reasonText(code: string): string {
   if (code === 'parse') return '数据格式无法解析';
   if (code === 'io') return '配置文件读写出错';
   if (code === 'mcp') return 'MCP 调用失败';
+  if (code === 'timeout') return '检查超时';
+  if (code === 'verify') return '更新包校验失败';
+  if (code === 'busy') return '另一个会话正在更新';
+  if (code === 'no-backup') return '没有可回滚的备份';
+  if (code === 'no-release') return '还没有发布版本';
+  if (code === 'dev-mode') return '开发预览不参与自动更新';
+  if (code === 'already-current') return '已是最新';
+  if (code === 'no-op') return '当前已是备份版本';
   return code || '未知原因';
 }
 
@@ -135,6 +145,35 @@ export const register: Register = (on) => {
       if (data?.ok) await ctx.state.set('keyHint', String(data?.keyHint ?? ''));
     } catch {
       // Keep the previous hint.
+    }
+
+    // 更新状态先读本地（不联网）：版本、备份、开发预览标记都从这一条来。开发预览不检查更新，
+    // 关掉自动检查的用户也不检查。
+    try {
+      const data = payloadOf(await ctx.mcp.call('hud', 'update_status', {}));
+      const prev = ctx.state.get('update') as UpdateState;
+      await ctx.state.set('update', updateAfterStatus(prev, data, ctx.plugin.version));
+      if (data?.ok && data.autoCheck !== false && !data.devMode) {
+        // 延后 1.5 秒：激活时先把界面画出来，联网检查不占首帧。回调里重读一次 autoCheck，
+        // 因为用户可能在等待期间从详情页关掉了自动检查。
+        ctx.clock.after(1500, async () => {
+          const before = ctx.state.get('update') as UpdateState;
+          if (!before.autoCheck) return;
+          await ctx.state.set('update', updateChecking(before));
+          try {
+            const checked = payloadOf(await ctx.mcp.call('hud', 'check_update', { force: false }));
+            const current = ctx.state.get('update') as UpdateState;
+            await ctx.state.set('update', updateAfterCheck(current, checked));
+          } catch {
+            const current = ctx.state.get('update') as UpdateState;
+            await ctx.state.set('update', updateAfterCheck(current, { ok: false, reason: 'mcp' }));
+          }
+        });
+      }
+    } catch {
+      // 读不到就只记原因：状态条不显示更新 Tag，详情页据此提示。
+      const prev = ctx.state.get('update') as UpdateState;
+      await ctx.state.set('update', { ...prev, status: 'failed', reason: 'mcp' });
     }
 
     nextQuotaAt = ctx.clock.now() + quotaDelayMs;
@@ -650,6 +689,17 @@ export const register: Register = (on) => {
       }
     } else if (hud.status === 'failed') {
       row.push(tag('none', '—'));
+    }
+
+    // 更新提示只挂一个 Tag：有可用新版时显示版本号；磁盘上已装好但本次运行还是旧版时提示重启。
+    // 两者互斥，且开发预览一律不提示（自己就是源码，谈不上升级）。
+    const update = ctx.state.get('update') as UpdateState;
+    if (!update.devMode) {
+      if (update.status === 'available' && update.latest) {
+        row.push(Tag({ key: 'update-available', label: `新版 ${update.latest}`, tone: 'warning' }));
+      } else if (update.current && update.running && update.current !== update.running) {
+        row.push(Tag({ key: 'update-restart', label: '待重启', tone: 'warning' }));
+      }
     }
 
     // 两个只有图标的按钮：先刷新、再详情。空 label 由宿主按「纯图标按钮」渲染。

@@ -19,6 +19,7 @@ import {
 } from './format';
 import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult, quotaDue } from './hud';
 import { register } from './register';
+import { EMPTY_UPDATE } from './update';
 
 const groups = {
   main: { calls: 38, input: 900, cacheRead: 8500, output: 180, hitRate: 90.4, tpsGen: 19.1, tpsE2E: 11.2, decodeMs: 9400 },
@@ -1016,4 +1017,51 @@ test('a stale balance keeps the amount and says it is expired', async () => {
   });
   expect(find(site, { text: '余额 ¥42.10' })).toBeDefined();
   expect(find(site, { text: '额度过期' })).toBeDefined();
+});
+
+// 更新提示：状态条最多挂一个 Tag，不加按钮；安装与回滚在详情页。
+
+const availableUpdate = {
+  ok: true,
+  currentVersion: '0.1.2',
+  autoCheck: true,
+  devMode: false,
+  latest: { version: '0.2.0', notes: '- 新增版本管理', publishedAt: '2026-11-30' },
+  available: true,
+  checkedAt: 1796000000000,
+  backup: null,
+};
+
+function updateMcp(update: unknown) {
+  return async (_server: string, tool: string) => {
+    if (tool === 'update_status') return reply(update);
+    if (tool === 'session_stats') return reply({ ok: true, ...totals });
+    if (tool === 'provider_quota') return reply(quota);
+    return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn', autoCheck: true });
+  };
+}
+
+test('an available release adds exactly one update tag', async () => {
+  const site = await mount({
+    register,
+    site: 'above-prompt',
+    state: { hud: { status: 'idle', totals: null, quota: null, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp(availableUpdate),
+  });
+  expect(find(site, { text: '新版 0.2.0' })).toBeDefined();
+  expect(find(site, { key: 'update-available' })).toBeDefined();
+  const buttons = findAll(site, { type: 'Button' }).map((node) => (node.node as { key?: string }).key);
+  expect(buttons).toEqual(['refresh', 'open']);
+});
+
+test('an installed but unloaded version asks for a restart', async () => {
+  const pending = { ...availableUpdate, currentVersion: '0.3.0', available: false, latest: { version: '0.3.0', notes: '', publishedAt: '' } };
+  const site = await mount({
+    register,
+    site: 'above-prompt',
+    state: { hud: { status: 'idle', totals: null, quota: null, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp(pending),
+  });
+  expect(find(site, { text: '待重启' })).toBeDefined();
+  expect(find(site, { key: 'update-restart' })).toBeDefined();
 });
