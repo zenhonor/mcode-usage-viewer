@@ -111,3 +111,72 @@ test('readSessionStats reports a missing database with a stable code', async () 
     (err) => err.code === 'db-missing',
   );
 });
+
+function fixtureDb(withSessions) {
+  const dir = mkdtempSync(join(tmpdir(), 'hud-tree-'));
+  const dbPath = join(dir, 'runtime-state.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`CREATE TABLE local_runtime_message_rows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL, msg_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL, data_json TEXT NOT NULL)`);
+  if (withSessions) {
+    db.exec(`CREATE TABLE local_runtime_sessions (
+      session_id TEXT PRIMARY KEY, parent_session_id TEXT, session_kind TEXT)`);
+    const session = db.prepare('INSERT INTO local_runtime_sessions VALUES (?,?,?)');
+    session.run('root', null, 'conversation');
+    session.run('kid', 'root', 'task');
+    session.run('grandkid', 'kid', 'task');
+    session.run('fork', 'root', 'conversation');
+  }
+  const insert = db.prepare(
+    'INSERT INTO local_runtime_message_rows (session_id, msg_id, created_at_ms, data_json) VALUES (?,?,?,?)',
+  );
+  const usage = (out) => JSON.stringify({
+    turn_id: 't',
+    usage: { input_tokens: 1, output_tokens: out, cache_read: 0, request_duration_ms: 1000, decode_duration_ms: 1000 },
+  });
+  insert.run('root', 'r1', 1, usage(10));
+  insert.run('kid', 'k1', 2, usage(20));
+  insert.run('grandkid', 'g1', 3, usage(30));
+  insert.run('fork', 'f1', 4, usage(1000));
+  db.close();
+  return { dir, dbPath };
+}
+
+test('readSessionStats sums task descendants but not forked conversations', async () => {
+  const { dir, dbPath } = fixtureDb(true);
+  const t = await readSessionStats({ sessionId: 'root', dbPath });
+  assert.equal(t.calls, 3);
+  assert.equal(t.output, 60);
+  assert.equal(t.groups.main.calls, 1);
+  assert.equal(t.groups.sub.calls, 2);
+  assert.equal(t.groups.sub.output, 50);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('readSessionStats falls back to a single session without the sessions table', async () => {
+  const { dir, dbPath } = fixtureDb(false);
+  const t = await readSessionStats({ sessionId: 'root', dbPath });
+  assert.equal(t.calls, 1);
+  assert.equal(t.groups.sub.calls, 0);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('readSessionStats does not disguise a schema fault as an empty subagent group', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hud-tree-broken-'));
+  const dbPath = join(dir, 'runtime-state.sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`CREATE TABLE local_runtime_message_rows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL, msg_id TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL, data_json TEXT NOT NULL)`);
+  // sessions 表存在但缺 parent_session_id：这是表结构故障，不是「老库没有子代理」。
+  db.exec('CREATE TABLE local_runtime_sessions (session_id TEXT PRIMARY KEY, session_kind TEXT)');
+  db.close();
+  await assert.rejects(
+    () => readSessionStats({ sessionId: 'root', dbPath }),
+    (err) => err.code === 'db-busy',
+  );
+  rmSync(dir, { recursive: true, force: true });
+});

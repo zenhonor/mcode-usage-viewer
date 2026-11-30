@@ -17,6 +17,45 @@ WHERE m.session_id = ?
   AND json_extract(m.data_json,'$.usage') IS NOT NULL
 ORDER BY m.id`;
 
+const TREE_SQL = `
+WITH RECURSIVE tree(id, depth) AS (
+  SELECT ?, 0
+  UNION ALL
+  SELECT s.session_id, t.depth + 1
+  FROM local_runtime_sessions s
+  JOIN tree t ON s.parent_session_id = t.id
+  WHERE s.session_kind = 'task' AND t.depth < 8
+)
+SELECT m.session_id AS session_id,
+       m.msg_id AS msg_id,
+       json_extract(m.data_json,'$.turn_id')                    AS turn_id,
+       json_extract(m.data_json,'$.usage.input_tokens')         AS inp,
+       json_extract(m.data_json,'$.usage.output_tokens')        AS outp,
+       json_extract(m.data_json,'$.usage.cache_read')           AS cr,
+       json_extract(m.data_json,'$.usage.request_duration_ms')  AS req,
+       json_extract(m.data_json,'$.usage.decode_duration_ms')   AS dec,
+       m.created_at_ms AS ts
+FROM local_runtime_message_rows m
+WHERE m.session_id IN (SELECT id FROM tree)
+  AND json_extract(m.data_json,'$.usage') IS NOT NULL
+ORDER BY m.id`;
+
+// 只有「老库没有 sessions 表」才允许退回单会话：那次查询的结果是
+// 「没有子代理」，而真实的数据库故障必须抛出去交给快照路径重试。
+function missingSessionsTable(error) {
+  const message = String(error?.message ?? '');
+  return /local_runtime_sessions/i.test(message) || /no such table/i.test(message);
+}
+
+function queryRows(db, sessionId) {
+  try {
+    return db.prepare(TREE_SQL).all(sessionId);
+  } catch (error) {
+    if (!missingSessionsTable(error)) throw error;
+    return db.prepare(SQL).all(sessionId);
+  }
+}
+
 export function resolveDataDir(env = process.env) {
   return env.MINIMAX_DATA_DIR || join(homedir(), '.minimax');
 }
@@ -128,7 +167,7 @@ function readFromSnapshot(DatabaseSync, sessionId, dbPath) {
       if (existsSync(dbPath + suffix)) copyFileSync(dbPath + suffix, snap + suffix);
     }
     db = new DatabaseSync(snap);
-    const rows = db.prepare(SQL).all(sessionId);
+    const rows = queryRows(db, sessionId);
     db.close();
     db = undefined;
     return aggregate(rows, sessionId);
@@ -163,7 +202,7 @@ export async function readSessionStats({ sessionId, dbPath = resolveDbPath() }) 
   let db;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
-    const rows = db.prepare(SQL).all(sessionId);
+    const rows = queryRows(db, sessionId);
     db.close();
     db = undefined;
     return aggregate(rows, sessionId);
