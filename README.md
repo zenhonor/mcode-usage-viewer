@@ -1,0 +1,155 @@
+# mcode-session-hud
+
+> 给 [MiniMax Code](https://www.minimax.io) 桌面版加一条会话状态条：缓存命中率、吞吐、本会话 token 用量，以及**当前 provider 的套餐剩余额度**。
+
+MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显示吞吐、累计用量，也不显示你订阅的套餐还剩多少。这个插件补上这些，并且会**按当前会话实际使用的 provider** 去查它自己的额度 —— 你切到哪家，它就查哪家。
+
+---
+
+## 功能
+
+**输入框上方一行**（与内置控件并存，不替换它）：
+
+```
+缓存 97%   21.4 t/s   入 54.0M · 出 173.2k   5h 97%   周 78%   详情
+```
+
+- **缓存命中率** —— 本会话 `cacheRead / (cacheRead + 非缓存输入)`
+- **吞吐** —— `Σ输出 ÷ Σ请求时长`，与「Token 用量看板」同一口径（含 prefill）
+- **累计用量** —— 本会话输入总量（缓存 + 非缓存）与输出总量
+- **套餐额度** —— 当前 provider 的前两个额度窗口，剩余百分比；剩余 < 10% 自动升为警示态
+
+**详情页**（点「详情」打开，侧栏页签）：
+
+- 会话用量：轮次、输入拆分（缓存 / 非缓存）、输出、命中率、吞吐、累计生成时长
+- 套餐额度：provider 名称与档位（有则显示）、每个窗口的「剩余 X%，Y 后重置」、最近查询时间
+- 最近 5 轮：每轮的输入 / 缓存 / 输出 / t/s
+- MiniMax 订阅 Key 设置（仅在确实需要时才出现）
+
+## 支持哪些 provider 的额度
+
+额度**自动识别**：插件从当前会话的模型标识（`provider/model`）推出 provider，再去查它。
+
+| provider | 额度窗口 | 额度来源 |
+| --- | --- | --- |
+| `opencode-go`（OpenCode Go 订阅） | 5 小时 / 周 / 月 | Key 自动取自 `~/.minimax/config.yaml` |
+| `zai`（Z.ai / 智谱 GLM Coding Plan） | 5 小时 / 周 / 工具调用 | 同上；档位名一并显示 |
+| `minimax`（MiniMax 套餐） | 5 小时 / 周 | 在详情页填一次订阅 Key（`sk-…` / `sk-cp-…`） |
+
+未登记的 provider 不会显示额度段，也不会报错 —— 它就安静地不出现。
+
+## 状态与降级
+
+插件遵循「宁可少显示，也不显示错的」：
+
+| 情况 | 表现 |
+| --- | --- |
+| 会话还没产生任何一轮 | 只显示「详情」按钮，不画数字 |
+| 额度请求失败，但之前成功过 | 保留上次百分比并标「额度过期」 |
+| Key 失效 / 过期 | 显示红色「Key 失效」，并让设置表单重新可用 |
+| 未配置 Key | 额度段整段隐藏（不是显示 0%） |
+| 没有相关 provider | 整段隐藏 |
+| MCP / 数据库异常 | 保留上次数值标「过期」；从未成功过则显示 `—` |
+
+## 环境要求
+
+- **MiniMax Code 桌面版**
+- **Node.js ≥ 22.5**（插件自带的取数服务用 `node:sqlite` 读本地数据库）
+- 只在**本地会话**生效。Mini Chat、Home、Web、**SSH**、Remote Control 会话不会渲染任何插件界面 —— 这是平台限制，不是配置问题。
+
+## 安装
+
+插件包在本仓库的 `plugin/` 目录。
+
+### 方式一：复制安装（长期使用）
+
+```bash
+# macOS / Linux
+mkdir -p ~/.minimax/plugins
+cp -r plugin ~/.minimax/plugins/session-hud
+rm -rf ~/.minimax/plugins/session-hud/.minimax-plugin/types
+```
+
+```powershell
+# Windows PowerShell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.minimax\plugins" | Out-Null
+Copy-Item -Recurse -Force "plugin" "$env:USERPROFILE\.minimax\plugins\session-hud"
+Remove-Item -Recurse -Force "$env:USERPROFILE\.minimax\plugins\session-hud\.minimax-plugin\types"
+```
+
+装好后重开一个会话即可看到状态条。
+
+### 方式二：开发预览（改代码时用）
+
+把本仓库的 `plugin/` 目录作为预览源加载即可，修改后无需重新安装：
+
+```text
+extension { "action": "preview", "pluginId": "session-hud", "sourcePath": "<仓库>/plugin" }
+```
+
+## 配置
+
+**多数情况下不需要配置。** OpenCode Go 与 Z.ai 的 Key 直接从 MiniMax Code 自己的 provider 配置里读取（`~/.minimax/config.yaml`），你已经在用哪家，插件就查哪家。
+
+只有 **MiniMax 套餐额度**需要在详情页填一次订阅 Key（`sk-…` 或 `sk-cp-…`）。填错 provider 的 Key 会被前缀校验挡下并提示，不会静默写入。
+
+> 注意：MiniMax 的套餐额度查询需要的是**订阅 Key**，不是按量付费的 API Key。
+
+## 隐私与数据
+
+- 本地数据库**只读**打开（`readOnly`），不加写锁、不做任何写入
+- provider 的 Key 只从 `~/.minimax/config.yaml` 读取**当前 provider 的那一把**，并且只发给该 provider 自己的额度端点；主机名是写死的常量，配置里的 `baseURL` 不参与取数
+- MiniMax 订阅 Key 存在 `~/.minimax/v2/plugin-data/session-hud/config.json`（属主可读），界面只显示掩码
+- 任何 Key 都不会进入日志、错误信息、toast、界面文本或会话正文
+
+## 已知限制
+
+- **未文档化端点**：OpenCode Go 的 `/zen/go/v1/usage` 是第一方但未公开的路由，曾经改过响应形态。解析器逐窗口容错，认不出来就隐藏，不会显示错数字。若哪天它变了，额度段会自己消失而不是崩掉。
+- **智谱新版积分套餐**：某些套餐查询需要额外的组织 / 项目请求头，本版未实现；本账号直连可用。
+- **额度只有百分比**：这三家都不回传金额，所以只能显示剩余比例，不承诺具体金额。
+- **zai 的月度窗口**是工具调用次数（如 524/4000），不是 token。
+
+## 开发
+
+```
+plugin/
+├── hooks/                 # 界面与接线（只读 state，不发请求）
+│   ├── register.tsx       #   状态条层 + 详情页 + 钩子接线
+│   ├── hud.ts             #   纯状态转换（可直接单测）
+│   ├── format.ts          #   纯格式化与阈值
+│   ├── state.ts           #   defineState
+│   └── register.test.tsx  #   宿主渲染测试
+├── server/                # 取数后端（纯 Node，零依赖，stdio MCP）
+│   ├── hud-server.mjs     #   MCP 服务：session_stats / provider_quota / get_config / set_config
+│   ├── stats.mjs          #   本地数据库读取与聚合
+│   ├── providers.mjs      #   provider 注册表与三个适配器
+│   ├── app-config.mjs     #   config.yaml 子集读取
+│   └── config.mjs         #   插件自身配置
+└── hud.mcp.json           # MCP 服务声明
+```
+
+**测试**
+
+```bash
+# 前端（宿主渲染）
+extension { "action": "test", "pluginId": "session-hud" }
+
+# 后端（零依赖，纯 node:test）
+cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.test.mjs config.test.mjs server.test.mjs
+```
+
+**约定**（改代码前值得知道）
+
+- `ctx` 不能作为值传递 —— 宿主的静态扫描会拒绝整个包，所有 `ctx.*` 调用必须完整写在钩子体内
+- 绘图必须是纯读：只能读 `ctx.state` / `ctx.clock.now()`
+- 状态条最多两行、三个按钮，只用 `sm` 字号，状态只能用 `Tag` 的 tone 表达
+- 零第三方依赖，只能用 Node 内置模块
+
+## 设计文档
+
+- 设计说明与约束：[`docs/superpowers/specs/2026-11-29-session-hud-design.md`](docs/superpowers/specs/2026-11-29-session-hud-design.md)
+- 实现计划：[`docs/superpowers/plans/2026-11-29-session-hud.md`](docs/superpowers/plans/2026-11-29-session-hud.md)
+
+---
+
+<sub>Built for MiniMax Code. Not affiliated with MiniMax, OpenCode, or Z.ai.</sub>
