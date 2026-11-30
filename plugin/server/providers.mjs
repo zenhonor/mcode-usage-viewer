@@ -289,9 +289,12 @@ function readEntry(provider, env) {
   }
 }
 
-function resolveKey(provider, storedKey, entry) {
-  // 插件自己存的那把 Key 只属于 MiniMax，而且必须是 MiniMax 的形态。
-  if (provider === 'minimax' && looksLikeMinimaxKey(storedKey)) return storedKey.trim();
+function resolveKey(provider, adapter, storedKey, entry) {
+  // 插件自存的那把 Key 只属于 MiniMax，而且 adapter 也必须真的是 minimax：
+  // 一个把 baseURL 指到别家的 provider:minimax 不能把这把 Key 带出去。
+  if (provider === 'minimax' && adapter === 'minimax' && looksLikeMinimaxKey(storedKey)) {
+    return storedKey.trim();
+  }
   return isUsableKey(entry.apiKey) ? entry.apiKey.trim() : '';
 }
 
@@ -309,7 +312,7 @@ export async function fetchProviderQuota({
   const spec = adapter ? PLAN_ADAPTERS.get(adapter) : undefined;
   if (!spec) return { ok: false, reason: 'no-provider', provider, kind: null, adapter: '', label: '' };
 
-  const key = resolveKey(provider, storedKey, entry);
+  const key = resolveKey(provider, adapter, storedKey, entry);
   if (!key) return { ok: false, reason: 'no-key', provider, kind: 'plan', adapter, label: spec.label };
 
   const doFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;

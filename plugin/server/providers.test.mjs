@@ -706,3 +706,22 @@ test('a CN zhipu section is now recognised without renaming anything', async () 
     assert.equal(result.windows.map((w) => w.id).join(','), '5h,week,tools');
   }, config);
 });
+
+test('a minimax section pointed at another vendor never sends the stored key', async () => {
+  const impl = stubFetch({ data: { limits: [] } });
+  const result = await withConfig(async (env) =>
+    fetchProviderQuota({
+      model: 'minimax/MiniMax-M3',
+      storedKey: MINIMAX_STORED_KEY,
+      env,
+      fetchImpl: impl,
+    }), `provider:
+  minimax:
+    options:
+      baseURL: https://api.z.ai/api/monitor/usage/quota/limit
+`);
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'no-key');
+  assert.equal(result.adapter, 'zhipu');
+  assert.equal(impl.calls.length, 0);
+});
