@@ -27,7 +27,7 @@ import {
   updateInstalling,
   updateRollingBack,
 } from './update';
-import type { UpdateState } from './update';
+import type { UpdateFailedAction, UpdateState } from './update';
 
 export { state } from './state';
 
@@ -73,6 +73,15 @@ function reasonText(code: string): string {
   if (code === 'already-current') return '已是最新';
   if (code === 'no-op') return '当前已是备份版本';
   return code || '未知原因';
+}
+
+// 安装、回滚、读本地状态和联网检查共用 `failed` 状态，但句子必须分开说：
+// 用户看到「检查失败」时不会想到文件已经被换过或回滚过。
+function updateFailureLabel(action: UpdateFailedAction): string {
+  if (action === 'install') return '更新失败';
+  if (action === 'rollback') return '回滚失败';
+  if (action === 'status') return '读取失败';
+  return '检查失败';
 }
 
 // `session.model` 是 `provider/model`；与服务器的 detectProvider 同一条规则（按第一个 `/` 切）。
@@ -181,7 +190,7 @@ export const register: Register = (on) => {
     } catch {
       // 读不到就只记原因：状态条不显示更新 Tag，详情页据此提示。
       const prev = ctx.state.get('update') as UpdateState;
-      await ctx.state.set('update', { ...prev, status: 'failed', reason: 'mcp' });
+      await ctx.state.set('update', { ...prev, status: 'failed', reason: 'mcp', failedAction: 'status' });
     }
 
     nextQuotaAt = ctx.clock.now() + quotaDelayMs;
@@ -654,22 +663,26 @@ export const register: Register = (on) => {
     if (update.status === 'checking') latestLine = '正在检查更新…';
     else if (update.devMode) latestLine = '开发预览不参与自动更新';
     else if (update.status === 'available' && update.latest) latestLine = `最新 v${update.latest}`;
-    else if (update.status === 'failed') latestLine = `检查失败（${reasonText(update.reason)}）`;
+    else if (update.status === 'failed') latestLine = `${updateFailureLabel(update.failedAction)}（${reasonText(update.reason)}）`;
     else if (update.latest) latestLine = `已是最新（v${update.latest}）`;
     updateChildren.push(Text({ key: 'update-latest', size: 'base', tone: 'secondary', children: latestLine }));
     if (update.checkedAt) {
       updateChildren.push(Text({ key: 'update-checked', size: 'sm', tone: 'secondary', children: `最近检查 ${formatClock(update.checkedAt)}` }));
     }
     // 更新说明来自发布页，长度不受控：只画前 800 字，卡片不能被一段长文本撑开。
+    // 截断时必须留下省略号，否则用户以为发布说明就这么短。
     if (update.status === 'available' && update.notes) {
-      updateChildren.push(Text({ key: 'update-notes', size: 'sm', tone: 'secondary', children: update.notes.slice(0, 800) }));
+      const notes = update.notes.length > 800 ? `${update.notes.slice(0, 800)}…` : update.notes;
+      updateChildren.push(Text({ key: 'update-notes', size: 'sm', tone: 'secondary', children: notes }));
     }
 
-    // 两个耗时操作各自一个 Spinner，用户能看出「还在跑」而不是「点了没反应」。
+    // 三个耗时操作各自一个 Spinner，用户能看出「还在跑」而不是「点了没反应」。
     if (update.status === 'checking') {
       updateChildren.push(Spinner({ key: 'update-spinner', label: '正在检查更新…' }));
     } else if (update.status === 'installing') {
       updateChildren.push(Spinner({ key: 'update-spinner', label: `正在安装 v${update.latest}…` }));
+    } else if (update.status === 'rolling-back') {
+      updateChildren.push(Spinner({ key: 'update-spinner', label: '正在回滚…' }));
     }
 
     const updateButtons: RenderTree[] = [
@@ -701,7 +714,6 @@ export const register: Register = (on) => {
         key: 'install-update',
         label: `安装 v${update.latest}`,
         icon: 'check',
-        disabled: update.status === 'installing',
         onPress: async () => {
           const before = ctx.state.get('update') as UpdateState;
           await ctx.state.set('update', updateInstalling(before));
@@ -725,7 +737,7 @@ export const register: Register = (on) => {
           }
           // 三种失败要说清文件动了没有：换文件失败时可能是「已恢复」或「恢复也失败」。
           if (data?.ok) {
-            await ctx.ui.toast(`已更新到 v${data.installedVersion}，重启 MiniMax Code 后生效`);
+            await ctx.ui.toast(`已更新到 v${String(data?.installedVersion ?? '') || update.latest}，重启 MiniMax Code 后生效`);
           } else if (data?.restored === false) {
             await ctx.ui.toast(`更新失败：${reasonText(data?.reason ?? 'io')}，恢复也失败，请重跑安装脚本`);
           } else if (data?.restored === true) {
@@ -743,7 +755,7 @@ export const register: Register = (on) => {
         key: 'rollback-update',
         label: `回滚到 v${update.backupVersion}`,
         variant: 'plain',
-        disabled: update.status === 'rolling-back' || update.status === 'installing',
+        disabled: update.status === 'rolling-back' || update.status === 'installing' || update.status === 'checking',
         onPress: async () => {
           const before = ctx.state.get('update') as UpdateState;
           await ctx.state.set('update', updateRollingBack(before));
@@ -763,7 +775,7 @@ export const register: Register = (on) => {
             } catch {
               // 保留乐观的回滚结果即可。
             }
-            await ctx.ui.toast(`已回滚到 v${data.restoredVersion}；若运行版本不同，重启 MiniMax Code 后生效`);
+            await ctx.ui.toast(`已回滚到 v${String(data?.restoredVersion ?? '') || update.backupVersion}；若运行版本不同，重启 MiniMax Code 后生效`);
           } else {
             await ctx.ui.toast(`回滚失败：${reasonText(data?.reason ?? 'io')}`);
           }
@@ -773,22 +785,32 @@ export const register: Register = (on) => {
 
     updateChildren.push(Box({ direction: 'row', wrap: true, gap: '2', align: 'center', children: updateButtons }));
 
-    // 开关先写本地再落盘：MCP 拒绝时回退到原值，界面不能停在「看起来开了」的状态。
-    updateChildren.push(Switch({
-      key: 'auto-check-update',
-      checked: update.autoCheck,
-      label: '自动检查更新',
-      onChange: async (checked: boolean) => {
-        const before = ctx.state.get('update') as UpdateState;
-        await ctx.state.set('update', { ...before, autoCheck: checked });
-        try {
-          await ctx.mcp.call('hud', 'set_config', { autoCheck: checked });
-        } catch {
-          await ctx.state.set('update', before);
-          await ctx.ui.toast('自动检查设置保存失败');
-        }
-      },
-    }));
+    // 开发预览不参与自动更新，开关整块不画：卡片上那句说明已经讲清楚了。
+    // 开关先写本地再落盘，MCP 抛错或服务器用 `{ ok: false }` 正常拒绝都要回退到原值，
+    // 界面不能停在「看起来开了、其实没存」的状态。
+    if (!update.devMode) {
+      updateChildren.push(Switch({
+        key: 'auto-check-update',
+        checked: update.autoCheck,
+        label: '自动检查更新',
+        onChange: async (checked: boolean) => {
+          const before = ctx.state.get('update') as UpdateState;
+          await ctx.state.set('update', { ...before, autoCheck: checked });
+          // 服务器拒写是正常返回（`{ ok: false, reason }`），不抛错，所以必须看 payload。
+          let saved = false;
+          try {
+            const data = payloadOf(await ctx.mcp.call('hud', 'set_config', { autoCheck: checked }));
+            saved = Boolean(data?.ok);
+          } catch {
+            saved = false;
+          }
+          if (!saved) {
+            await ctx.state.set('update', before);
+            await ctx.ui.toast('自动检查设置保存失败');
+          }
+        },
+      }));
+    }
 
     return Box({
       direction: 'column',

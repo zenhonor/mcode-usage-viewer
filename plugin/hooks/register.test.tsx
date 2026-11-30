@@ -1092,6 +1092,9 @@ test('dev mode hides install and explains why', async () => {
   });
   expect(find(site, { text: '开发预览不参与自动更新' })).toBeDefined();
   expect(find(site, { key: 'install-update' })).toBe(undefined);
+  // 开发预览谈不上下次自动检查，开关整块不画；手动检查仍然保留。
+  expect(find(site, { key: 'auto-check-update' })).toBe(undefined);
+  expect(find(site, { key: 'check-update' })).toBeDefined();
 });
 
 test('a backup surfaces the rollback button', async () => {
@@ -1103,4 +1106,63 @@ test('a backup surfaces the rollback button', async () => {
     mcp: updateMcp({ ...availableUpdate, currentVersion: '0.2.0', available: false, latest: { version: '0.2.0', notes: '', publishedAt: '' }, backup: { version: '0.1.2' } }),
   });
   expect(find(site, { key: 'rollback-update' })).toBeDefined();
+});
+
+// 服务器拒写配置走的是正常返回（`{ ok: false, reason: 'io' }`），不是抛错：开关必须回弹并说明。
+test('a rejected auto-check write flips the switch back and toasts', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: async (server, tool) => {
+      if (tool === 'update_status') return reply(availableUpdate);
+      if (tool === 'set_config') return reply({ ok: false, reason: 'io' });
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+  expect((site.state().update as { autoCheck: boolean }).autoCheck).toBe(true);
+
+  await press(site, { key: 'auto-check-update' }, false);
+
+  // 没有真的落盘：界面必须回到原值，否则用户以为已经关掉了自动检查。
+  expect((site.state().update as { autoCheck: boolean }).autoCheck).toBe(true);
+  expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
+    '自动检查设置保存失败',
+  ]);
+});
+
+// 安装失败和联网检查失败共用 `failed` 状态：句子必须说「更新失败」，不能报成「检查失败」。
+test('a failed install says 更新失败 instead of 检查失败', async () => {
+  let installs = 0;
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: async (server, tool) => {
+      if (tool === 'update_status') return reply(availableUpdate);
+      if (tool === 'install_update') {
+        installs += 1;
+        return reply({ ok: false, reason: 'verify' });
+      }
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+
+  await press(site, { key: 'install-update' });
+
+  expect(installs).toBe(1);
+  expect(find(site, { text: '更新失败（更新包校验失败）' })).toBeDefined();
+  expect(find(site, { text: /检查失败/ })).toBe(undefined);
+  expect((site.state().update as { failedAction: string }).failedAction).toBe('install');
+  // 失败后版本不再是「可安装」，按钮随之收起，用户只能先修好再说。
+  expect(find(site, { key: 'install-update' })).toBe(undefined);
+  expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
+    '更新失败：更新包校验失败，未改动文件',
+  ]);
 });

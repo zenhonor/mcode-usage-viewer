@@ -33,6 +33,7 @@ export const state = defineState({
       devMode: false,
       backupVersion: '',
       reason: '',
+      failedAction: '',
     },
   },
 });

@@ -6,6 +6,9 @@ import {
   updateAfterInstall,
   updateAfterRollback,
   updateAfterStatus,
+  updateChecking,
+  updateInstalling,
+  updateRollingBack,
 } from './update';
 
 test('updateAfterStatus separates running and installed versions', () => {
@@ -56,6 +59,7 @@ test('a failed check keeps the last actionable data', () => {
   expect(next.status).toBe('failed');
   expect(next.latest).toBe('0.2.0');
   expect(next.reason).toBe('network');
+  expect(next.failedAction).toBe('check');
 });
 
 test('install and rollback move the installed version, not the running one', () => {
@@ -82,13 +86,51 @@ test('a missing payload fails with the default reason instead of throwing', () =
     const checked = updateAfterCheck(EMPTY_UPDATE, data);
     expect(checked.status).toBe('failed');
     expect(checked.reason).toBe('network');
+    expect(checked.failedAction).toBe('check');
 
     const installed = updateAfterInstall(EMPTY_UPDATE, data);
     expect(installed.status).toBe('failed');
     expect(installed.reason).toBe('io');
+    expect(installed.failedAction).toBe('install');
 
     const rolledBack = updateAfterRollback(EMPTY_UPDATE, data);
     expect(rolledBack.status).toBe('failed');
     expect(rolledBack.reason).toBe('io');
+    expect(rolledBack.failedAction).toBe('rollback');
   }
+});
+
+// 安装失败和检查失败共用 `failed` 状态，卡片靠 `failedAction` 才知道该说哪句话。
+test('a failure keeps the label of the step that failed', () => {
+  const ready = { ...EMPTY_UPDATE, status: 'available' as const, latest: '0.2.0' };
+
+  const failedStatus = updateAfterStatus(ready, { ok: false, reason: 'io' }, '0.1.2');
+  expect(failedStatus.status).toBe('failed');
+  expect(failedStatus.failedAction).toBe('status');
+
+  const failedCheck = updateAfterCheck(ready, { ok: false, reason: 'network' });
+  expect(failedCheck.failedAction).toBe('check');
+
+  const failedInstall = updateAfterInstall(ready, { ok: false, reason: 'verify' });
+  expect(failedInstall.failedAction).toBe('install');
+  expect(failedInstall.reason).toBe('verify');
+  // 安装失败不能把版本号一起丢掉：修好之后用户还要能再点一次。
+  expect(failedInstall.latest).toBe('0.2.0');
+
+  const failedRollback = updateAfterRollback(
+    { ...ready, current: '0.2.0', backupVersion: '0.1.2' },
+    { ok: false, reason: 'no-backup' },
+  );
+  expect(failedRollback.failedAction).toBe('rollback');
+  expect(failedRollback.reason).toBe('no-backup');
+  expect(failedRollback.backupVersion).toBe('0.1.2');
+});
+
+test('a new attempt or a success clears the failed label', () => {
+  const failed = { ...EMPTY_UPDATE, status: 'failed' as const, failedAction: 'install' as const, reason: 'verify' };
+  expect(updateChecking(failed).failedAction).toBe('');
+  expect(updateInstalling(failed).failedAction).toBe('');
+  expect(updateRollingBack(failed).failedAction).toBe('');
+  expect(updateAfterCheck(failed, { ok: true, latestVersion: '0.2.0' }).failedAction).toBe('');
+  expect(updateAfterStatus(failed, { ok: true, currentVersion: '0.1.2' }, '0.1.2').failedAction).toBe('');
 });
