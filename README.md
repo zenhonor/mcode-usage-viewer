@@ -110,7 +110,7 @@ extension { "action": "preview", "pluginId": "session-hud", "sourcePath": "<仓�
 ## 隐私与数据
 
 - 本地数据库**只读**打开（`readOnly`），不加写锁、不做任何写入
-- provider 的 Key 只从 `~/.minimax/config.yaml` 读取**当前 provider 的那一把**，并且只发给该 provider 自己的额度端点；主机名是写死的常量，配置里的 `baseURL` 不参与取数
+- provider 的 Key 只从 `~/.minimax/config.yaml` 读取**当前 provider 的那一把**，并且只发给该 provider 自己的额度端点；主机名是写死的常量；SiliconFlow / Moonshot 这类有国际站的，只在该家的白名单域名之间选，配置里的 `baseURL` 只用来识别，不直接作为请求地址
 - MiniMax 订阅 Key 存在 `~/.minimax/v2/plugin-data/session-hud/config.json`（属主可读），界面只显示掩码
 - 任何 Key 都不会进入日志、错误信息、toast、界面文本或会话正文
 
@@ -121,7 +121,7 @@ extension { "action": "preview", "pluginId": "session-hud", "sourcePath": "<仓�
 - **t/s 没有可用时长时保留 `—`**：没有生成时长的调用仍占一格，不隐藏、不补 0，免得同一行的标签数量忽多忽少；命中率不走这个例外。
 - **未文档化端点**：OpenCode Go 的 `/zen/go/v1/usage` 是第一方但未公开的路由，曾经改过响应形态。解析器逐窗口容错，认不出来就隐藏，不会显示错数字。若哪天它变了，额度段会自己消失而不是崩掉。
 - **智谱新版积分套餐**：某些套餐查询需要额外的组织 / 项目请求头，本版未实现；本账号直连可用。
-- **套餐型只显示百分比，余额型只显示金额**：套餐型的五家上游都不回传金额，所以只给剩余比例；余额型（DeepSeek / SiliconFlow / OpenRouter / StepFun / Novita / Moonshot）只给可用金额，换算不出「用了套餐的百分之多少」。
+- **套餐型只显示百分比，余额型只显示金额**：本版套餐型只显示剩余比例（上游不提供金额字段）；余额型（DeepSeek / SiliconFlow / OpenRouter / StepFun / Novita / Moonshot）只给可用金额，换算不出「用了套餐的百分之多少」。
 - **智谱的工具调用窗口**按次数计（如 524/4000），不是 token；它排在 5 小时与周之后，只在详情页出现。
 
 ## 开发

@@ -476,7 +476,7 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 
 ```json
 {"ok":true,"provider":"custom_provider:zhipu-ai-coding-plan","kind":"plan","adapter":"zhipu",
- "label":"Zhipu AI Coding Plan","plan":null,
+ "label":"Zhipu GLM","plan":null,
  "windows":[{"id":"5h","label":"5 小时","usedPercent":9,"remainingPercent":91,"resetAtMs":1795983811000}],
  "fetchedAtMs":1795974300000}
 ```
@@ -544,7 +544,7 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 
 1. 本机 `zhipu-ai-coding-plan`（`open.bigmodel.cn`）**不改任何配置**就能出 5h/周两个窗口。
 2. 状态条 t/s 与 `Σoutput ÷ Σdecode` 差 ≤ 0.1；详情页同时给出端到端值。
-3. 状态条上下文百分比与最近一条 `context_usage` 的 `used ÷ window` 差 ≤ 0.1。
+3. 状态条的上下文百分比按整数显示；其后端 `percent` 与 `used ÷ window` 差 ≤ 0.1，详情页保留一位小数。
 4. 派一个子代理后，状态条 token 与调用次数增加，详情页三行数字自洽。
 5. DeepSeek 余额型 provider 显示 `余额 ¥…`。
 6. 断网、Key 失效、字段缺失三种情况下不崩、不显示错误数字；未注册 provider 整段消失。

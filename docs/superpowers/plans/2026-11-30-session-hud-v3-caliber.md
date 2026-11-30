@@ -1324,7 +1324,7 @@ git commit -m "docs: describe the v3 band, calibers and subagent totals"
 ## 验收（第一段结束时应全部成立）
 
 1. `stats.test.mjs` 覆盖：轮/调用分离、decode 与端到端双口径、两层 task 递归、fork 会话不计入、无 sessions 表退化、上下文取最新根行、缺字段为 null。
-2. 状态条固定两层 `Box`；第一行最多 3 个 Tag，第二行最多 4 个元素（含详情按钮）。
+2. 状态条固定两层 `Box`；第一行最多 3 个 Tag，第二行最多 5 个元素（入出、两个窗口、额度过期、详情按钮）。
 3. 详情页在没有子代理时不渲染「主会话与子代理」卡片，在没有上下文数据时不渲染上下文卡片。
 4. 真实会话上 `tpsGen > tpsE2E`，且 `tpsGen` 落在 100–200 的量级（本机 opencode-go + deepseek-v4.1-flash）。
 5. 数据库仍只读；`readSessionStats` 不产生任何写操作。
