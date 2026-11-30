@@ -174,13 +174,15 @@ Install the MiniMax Code plugin mcode-usage-viewer on this machine:
 
 ### Update
 
-The plugin checks GitHub for the latest version at most once a day. When a new version exists, the band above the composer shows a `新版 x.y.z` tag and the last card on the detail page, "Version and update", offers the release notes plus `安装` (install) and `回滚` (roll back) buttons. The current version is backed up before installing; a failed write restores the previous version.
+After a successful automatic check the plugin does not request again for 24 hours; a failure retries after 15 minutes. When a new version exists, the band above the composer shows a `新版 x.y.z` tag and the last card on the detail page, "Version and update", offers the release notes plus `安装` (install) and `回滚` (roll back) buttons. The current version is backed up before installing; a failed write restores the previous version.
 
 - Automatic checks are on by default and can be turned off on the detail page; when off, `检查更新` (check for updates) still works manually.
 - After installing, restart MiniMax Code to load the new code; whether reopening a local session alone is enough depends on host caching.
 - Development previews (`extension preview`) never auto-update, so the workspace is not overwritten.
 - **Upgrading from 0.1.2 to 0.2.0 requires running the installer once more**: 0.1.2 has no updater; the script writes the install marker, and automatic updates work from then on.
-- Installs that are forks or have local code changes should turn automatic checks off, otherwise the official version overwrites them.
+- Installs that are forks or have local code changes should turn automatic checks off: an automatic check only adds the `新版` prompt, and turning it off avoids an accidental install overwriting local changes.
+
+If GitHub is unreachable, re-run the install script to update manually.
 
 ### Uninstall
 
@@ -208,7 +210,7 @@ Only the **MiniMax plan quota** needs a subscription key (`sk-…` or `sk-cp-…
 - A provider key is read from `~/.minimax/config.yaml` for the **current provider only**, and is sent to that provider's own quota endpoint only; host names are hard-coded constants. Providers with regional sites (SiliconFlow / Moonshot) pick among their own whitelisted hosts; the configured `baseURL` is used for identification only and is never requested directly
 - The MiniMax subscription key is stored in `~/.minimax/v2/plugin-data/mcode-usage-viewer/config.json` (owner-readable) and is only ever displayed masked
 - No key ever reaches logs, error messages, toasts, UI text or the conversation body
-- The automatic update check sends at most one request a day to GitHub and only fetches the public version files; it carries no key, conversation content or user identifier (GitHub can see the request IP). It can be turned off on the detail page.
+- A successful automatic update check makes no further GitHub request for 24 hours and only fetches the public version files; a failure retries after 15 minutes, and `检查更新` (check for updates) requests immediately. Requests carry no key, conversation content or user identifier (GitHub can see the request IP). It can be turned off on the detail page.
 
 ## Known limitations
 
@@ -220,7 +222,7 @@ Only the **MiniMax plan quota** needs a subscription key (`sk-…` or `sk-cp-…
 - **Plan providers show percentages, balance providers show amounts**: this version parses and shows remaining ratios for plan providers; balance providers (DeepSeek / SiliconFlow / OpenRouter / StepFun / Novita / Moonshot) only expose an available amount, which cannot be converted into "how much of the plan is used".
 - **Zhipu's tool-call window** counts calls (e.g. 524/4000), not tokens; it comes after the 5-hour and week windows and appears on the detail page only.
 - **A restart is required after an update**: the updater replaces files on disk, but the running extension and MCP process keep executing the old code.
-- **Silent degradation when GitHub is unreachable**: a failed check does not affect usage or quota; it only means no update prompt arrives.
+- **Silent degradation when GitHub is unreachable**: the detail page shows the check failure; usage and quota keep working.
 - **Development previews never auto-update**: a preview loads the repository directory directly, so writing would overwrite the workspace; it is rejected by `dev-mode`.
 - **0.1.2 cannot bootstrap itself**: run the installer once to reach 0.2.0.
 - **Extreme interruption**: killing the process or losing power during the write phase can leave a mix of files; re-running the installer recovers, and the backup directory is kept.
@@ -255,7 +257,7 @@ mcode-usage-viewer/
     │   ├── state.ts       #   defineState
     │   └── register.test.tsx  # host render tests
     ├── server/            # data backend (plain Node, zero deps, stdio MCP)
-    │   ├── hud-server.mjs #   MCP server: session_stats / provider_quota / get_config / set_config
+    │   ├── hud-server.mjs #   MCP server: session_stats / provider_quota / get_config / set_config / update_status / check_update / install_update / rollback_update
     │   ├── stats.mjs      #   local database reads, aggregation and session tree
     │   ├── providers.mjs  #   provider detection, quota and balance adapters
     │   ├── app-config.mjs #   config.yaml subset reader

@@ -174,13 +174,15 @@ Copy-Item -Recurse -Force ".\mcode-usage-viewer\plugin" "$env:USERPROFILE\.minim
 
 ### 更新
 
-插件每天最多检查一次 GitHub 上的最新版本；发现新版时，输入框上方的状态条会出现 `新版 x.y.z` 标签，详情页最后一张「版本与更新」卡片给出更新说明、`安装` 与 `回滚` 按钮。安装前会自动备份当前版本，写入失败会恢复原版本。
+自动检查成功后 24 小时内不重复请求；失败会在 15 分钟后重试。发现新版时，输入框上方的状态条会出现 `新版 x.y.z` 标签，详情页最后一张「版本与更新」卡片给出更新说明、`安装` 与 `回滚` 按钮。安装前会自动备份当前版本，写入失败会恢复原版本。
 
 - 自动检查默认开启，可在详情页关闭；关闭后仍可手动点「检查更新」。
 - 安装完成后需要重启 MiniMax Code 才会加载新代码；只重开一个本地会话是否生效取决于宿主缓存。
 - 开发预览（`extension preview`）不参与自动更新，避免覆盖工作区。
 - **从 0.1.2 升级到 0.2.0 需要重跑一次安装脚本**：0.1.2 还没有更新器，脚本会写入安装标记，之后才能自动更新。
-- fork 或本地改过代码的安装请关闭自动检查，否则会被官方版本覆盖。
+- fork 或本地改过代码的安装建议关闭自动检查：自动检查只会增加「新版」提示，关闭可避免误点安装覆盖本地改动。
+
+GitHub 无法访问时，重跑一次安装脚本即可手动更新。
 
 ### 卸载
 
@@ -208,7 +210,7 @@ extension { "action": "preview", "pluginId": "mcode-usage-viewer", "sourcePath":
 - provider 的 Key 只从 `~/.minimax/config.yaml` 读取**当前 provider 的那一把**，并且只发给该 provider 自己的额度端点；主机名是写死的常量；SiliconFlow / Moonshot 这类有国际站的，只在该家的白名单域名之间选，配置里的 `baseURL` 只用来识别，不直接作为请求地址
 - MiniMax 订阅 Key 存在 `~/.minimax/v2/plugin-data/mcode-usage-viewer/config.json`（属主可读），界面只显示掩码
 - 任何 Key 都不会进入日志、错误信息、toast、界面文本或会话正文
-- 自动检查更新每天最多向 GitHub 发一次请求，只取公开的版本文件；不带 Key、会话内容或用户标识（GitHub 可见请求 IP）。可在详情页关闭。
+- 自动检查更新成功后 24 小时内不再向 GitHub 发请求，只取公开的版本文件；失败会在 15 分钟后重试，手动点「检查更新」会立即请求。请求不带 Key、会话内容或用户标识（GitHub 可见请求 IP）。可在详情页关闭。
 
 ## 已知限制
 
@@ -220,7 +222,7 @@ extension { "action": "preview", "pluginId": "mcode-usage-viewer", "sourcePath":
 - **套餐型只显示百分比，余额型只显示金额**：本版套餐型只解析并显示剩余比例；余额型（DeepSeek / SiliconFlow / OpenRouter / StepFun / Novita / Moonshot）只给可用金额，换算不出「用了套餐的百分之多少」。
 - **智谱的工具调用窗口**按次数计（如 524/4000），不是 token；它排在 5 小时与周之后，只在详情页出现。
 - **更新后需重启**：更新器替换磁盘文件，正在运行的扩展与 MCP 进程仍执行旧代码。
-- **GitHub 不可达时静默降级**：检查失败不影响用量与额度，只是收不到更新提示。
+- **GitHub 不可达时静默降级**：详情页会显示检查失败；用量与额度不受影响。
 - **开发预览不参与自动更新**：预览直接加载仓库目录，写入会覆盖工作区，因此被 `dev-mode` 拒绝。
 - **0.1.2 无法自举**：需要重跑一次安装脚本装到 0.2.0。
 - **极端中断**：写入阶段进程被强杀或断电可能留下混合文件；重跑安装脚本可恢复，备份目录也会保留。
@@ -255,7 +257,7 @@ mcode-usage-viewer/
     │   ├── state.ts       #   defineState
     │   └── register.test.tsx  # 宿主渲染测试
     ├── server/            # 取数后端（纯 Node，零依赖，stdio MCP）
-    │   ├── hud-server.mjs #   MCP 服务：session_stats / provider_quota / get_config / set_config
+    │   ├── hud-server.mjs #   MCP 服务：session_stats / provider_quota / get_config / set_config / update_status / check_update / install_update / rollback_update
     │   ├── stats.mjs      #   本地数据库读取、聚合与会话树
     │   ├── providers.mjs  #   provider 识别、额度与余额适配器
     │   ├── app-config.mjs #   config.yaml 子集读取
