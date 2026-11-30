@@ -26,9 +26,12 @@ export type QuotaWindow = {
 export type ProviderQuota = {
   ok: boolean;
   provider?: string;
+  kind?: 'plan' | 'balance';
+  adapter?: string;
   label?: string;
   plan?: string | null;
   windows?: readonly QuotaWindow[];
+  balance?: { amount: number; currency?: string };
   fetchedAtMs?: number;
 };
 
@@ -119,3 +122,19 @@ export const CONTEXT_LABELS: Record<string, string> = {
   MESSAGES: '消息',
   OTHER: '其他',
 };
+
+const CURRENCY_SYMBOLS: Record<string, string> = { CNY: '¥', USD: '$' };
+
+export function formatMoney(amount: number | null, currency = ''): string {
+  if (amount === null || !Number.isFinite(amount)) return '—';
+  const value = amount.toFixed(2);
+  const symbol = CURRENCY_SYMBOLS[String(currency).toUpperCase()];
+  return symbol ? `${symbol}${value}` : `${value} ${currency}`.trim();
+}
+
+export function balanceLabel(
+  balance: { amount: number; currency?: string } | null | undefined,
+): string | undefined {
+  if (!balance || !Number.isFinite(balance.amount)) return undefined;
+  return `余额 ${formatMoney(balance.amount, String(balance.currency ?? ''))}`;
+}

@@ -3,9 +3,11 @@ import { expect, find, mount, press, test } from '@minimax/mcode-plugin-extensio
 
 import {
   CONTEXT_LABELS,
+  balanceLabel,
   contextTone,
   formatClock,
   formatCount,
+  formatMoney,
   formatResetCountdown,
   formatTime,
   formatTps,
@@ -914,4 +916,49 @@ test('the pane hides the subagent card when nothing was delegated', async () => 
     },
   });
   expect(find(site, { text: /子代理：/ })).toBe(undefined);
+});
+
+const balanceQuota = {
+  ok: true,
+  provider: 'custom_provider:deepseek',
+  kind: 'balance',
+  adapter: 'deepseek',
+  label: 'DeepSeek',
+  balance: { amount: 42.1, currency: 'CNY' },
+  fetchedAtMs: 1,
+};
+
+test('formatMoney and balanceLabel stay readable for every currency', () => {
+  expect(formatMoney(42.1, 'CNY')).toBe('¥42.10');
+  expect(formatMoney(12.5, 'USD')).toBe('$12.50');
+  expect(formatMoney(3, 'EUR')).toBe('3.00 EUR');
+  expect(balanceLabel(null)).toBe(undefined);
+  expect(balanceLabel({ amount: 42.1, currency: 'CNY' })).toBe('余额 ¥42.10');
+});
+
+test('the band shows a balance instead of quota windows', async () => {
+  const site = await mount({
+    register,
+    site: 'above-prompt',
+    state: { hud: { status: 'ok', totals, quota: balanceQuota, note: '', quotaNote: '' } },
+  });
+  expect(find(site, { text: '余额 ¥42.10' })).toBeDefined();
+  expect(find(site, { text: /5h / })).toBe(undefined);
+});
+
+test('the pane shows one balance line and no reset countdown', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: { hud: { status: 'ok', totals, quota: balanceQuota, note: '', quotaNote: '' }, model: 'custom_provider:deepseek/deepseek-chat' },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(balanceQuota);
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+  expect(find(site, { text: 'DeepSeek' })).toBeDefined();
+  expect(find(site, { text: '余额 ¥42.10' })).toBeDefined();
+  expect(find(site, { text: /后重置/ })).toBe(undefined);
 });

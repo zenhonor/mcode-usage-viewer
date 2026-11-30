@@ -3,6 +3,7 @@ import { Box, Button, Input, Tag, Text } from '@minimax/mcode-plugin-extension/u
 
 import {
   CONTEXT_LABELS,
+  balanceLabel,
   contextTone,
   formatClock,
   formatCount,
@@ -324,8 +325,15 @@ export const register: Register = (on) => {
         Text({ key: 'quota-provider', size: 'base', tone: 'secondary', children: heading }),
       );
     }
+    if (quota?.kind === 'balance') {
+      const label = balanceLabel(quota.balance);
+      if (label) {
+        quotaChildren.push(Text({ key: 'quota-balance', size: 'base', tone: 'secondary', children: label }));
+      }
+    }
     // 每个窗口一行「剩余百分比 + 重置倒计时」；服务器已按展示顺序排好。
-    quotaWindowList.forEach((slot) => {
+    const windowList = quota?.kind === 'balance' ? [] : quotaWindowList;
+    windowList.forEach((slot) => {
       quotaChildren.push(
         Text({
           key: `quota-window-${slot.id}`,
@@ -606,6 +614,9 @@ export const register: Register = (on) => {
       if (quotaNote === 'unauthorized') {
         // Key 失效时上一次的百分比不能再以「当前值」示人，只留一个危险标记（§8）。
         rowTwo.push(Tag({ key: 'quota-invalid', label: 'Key 失效', tone: 'danger' }));
+      } else if (quotaView?.kind === 'balance') {
+        const label = balanceLabel(quotaView.balance);
+        if (label) rowTwo.push(tag('balance', label));
       } else if (windows.length > 0) {
         // 只画前两个窗口；短名来自窗口 id，不用服务器 label。
         for (const slot of windows) {
