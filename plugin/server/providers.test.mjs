@@ -867,3 +867,81 @@ test('mimo parses a percentage window when the shape matches', async () => {
   assert.equal(result.ok, true);
   assert.equal(result.windows[0].remainingPercent, 80);
 });
+
+const BALANCE_CASES = [
+  {
+    name: 'deepseek prefers CNY',
+    provider: 'deepseek',
+    baseURL: 'https://api.deepseek.com/v1',
+    payload: { balance_infos: [{ currency: 'USD', total_balance: '1.00' }, { currency: 'CNY', total_balance: '42.10' }] },
+    expected: { amount: 42.1, currency: 'CNY' },
+  },
+  {
+    name: 'siliconflow reads data.totalBalance',
+    provider: 'siliconflow',
+    baseURL: 'https://api.siliconflow.cn/v1',
+    payload: { data: { totalBalance: '8.88' } },
+    expected: { amount: 8.88, currency: 'CNY' },
+  },
+  {
+    name: 'openrouter subtracts usage from credits',
+    provider: 'openrouter',
+    baseURL: 'https://openrouter.ai/api/v1',
+    payload: { data: { total_credits: 20, total_usage: 7.5 } },
+    expected: { amount: 12.5, currency: 'USD' },
+  },
+  {
+    name: 'stepfun reads balance',
+    provider: 'stepfun',
+    baseURL: 'https://api.stepfun.com/v1',
+    payload: { balance: 3.5 },
+    expected: { amount: 3.5, currency: 'CNY' },
+  },
+  {
+    name: 'novita scales by 10000',
+    provider: 'novita',
+    baseURL: 'https://api.novita.ai/v3',
+    payload: { availableBalance: 123456 },
+    expected: { amount: 12.35, currency: 'USD' },
+  },
+  {
+    name: 'moonshot reads available_balance',
+    provider: 'moonshot',
+    baseURL: 'https://api.moonshot.cn/anthropic',
+    payload: { data: { available_balance: 66.6 } },
+    expected: { amount: 66.6, currency: 'CNY' },
+  },
+];
+
+for (const item of BALANCE_CASES) {
+  test(`balance adapter: ${item.name}`, async () => {
+    const result = await withConfig(async (env) => {
+      const impl = stubFetch(item.payload);
+      return fetchProviderQuota({ model: `custom_provider:${item.provider}/m`, env, fetchImpl: impl });
+    }, `custom_provider:
+  ${item.provider}:
+    options:
+      baseURL: ${item.baseURL}
+      apiKey: balance_test_0000000000000000
+`);
+    assert.equal(result.ok, true);
+    assert.equal(result.kind, 'balance');
+    assert.deepEqual(result.balance, item.expected);
+    assert.equal(result.windows, undefined);
+  });
+}
+
+test('openrouter reports parse instead of a negative balance', async () => {
+  const result = await withConfig(async (env) => {
+    const impl = stubFetch({ data: { total_credits: 0, total_usage: 0 } });
+    return fetchProviderQuota({ model: 'custom_provider:openrouter/m', env, fetchImpl: impl });
+  }, `custom_provider:
+  openrouter:
+    options:
+      baseURL: https://openrouter.ai/api/v1
+      apiKey: balance_test_0000000000000000
+`);
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'parse');
+  assert.equal(result.kind, 'balance');
+});

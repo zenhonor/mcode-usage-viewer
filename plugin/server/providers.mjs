@@ -163,6 +163,72 @@ function parseMimo(payload) {
   return windows.length ? { windows, plan: null } : null;
 }
 
+const money = (value) => {
+  const n = typeof value === 'string' ? Number(value) : value;
+  return typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+};
+
+function parseDeepseek(payload) {
+  const infos = Array.isArray(payload?.balance_infos) ? payload.balance_infos : [];
+  const pick =
+    infos.find((info) => String(info?.currency ?? '').toUpperCase() === 'CNY') ?? infos[0];
+  const amount = money(pick?.total_balance);
+  if (amount === null) return null;
+  return { amount, currency: String(pick?.currency ?? 'CNY').toUpperCase() };
+}
+
+function parseSiliconflow(payload) {
+  const amount = money(payload?.data?.totalBalance);
+  return amount === null ? null : { amount, currency: 'CNY' };
+}
+
+// 剩余额度 = 总授信 - 已用；没有授信的账户不显示，避免出现负数。
+function parseOpenrouter(payload) {
+  const credits = money(payload?.data?.total_credits);
+  const used = money(payload?.data?.total_usage) ?? 0;
+  if (credits === null || credits <= 0) return null;
+  return { amount: Math.round((credits - used) * 100) / 100, currency: 'USD' };
+}
+
+function parseStepfun(payload) {
+  const amount = money(payload?.balance);
+  return amount === null ? null : { amount, currency: 'CNY' };
+}
+
+function parseNovita(payload) {
+  const raw = money(payload?.availableBalance);
+  return raw === null ? null : { amount: Math.round((raw / 10000) * 100) / 100, currency: 'USD' };
+}
+
+function parseMoonshot(payload) {
+  const amount = money(payload?.data?.available_balance);
+  return amount === null ? null : { amount, currency: 'CNY' };
+}
+
+const BALANCE_ADAPTERS = new Map([
+  ['deepseek', { label: 'DeepSeek', url: 'https://api.deepseek.com/user/balance', parse: parseDeepseek }],
+  [
+    'siliconflow',
+    {
+      label: 'SiliconFlow',
+      url: ({ host }) => `https://${host}/v1/user/info`,
+      hosts: ['api.siliconflow.cn', 'api.siliconflow.com'],
+      parse: parseSiliconflow,
+    },
+  ],
+  ['openrouter', { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1/credits', parse: parseOpenrouter }],
+  ['stepfun', { label: 'StepFun', url: 'https://api.stepfun.com/v1/accounts', parse: parseStepfun }],
+  ['novita', { label: 'Novita', url: 'https://api.novita.ai/v3/user/balance', parse: parseNovita }],
+  [
+    'moonshot',
+    {
+      label: 'Moonshot',
+      url: ({ host }) => `https://${host || 'api.moonshot.cn'}/v1/users/me/balance`,
+      parse: parseMoonshot,
+    },
+  ],
+]);
+
 function minimaxNode(payload) {
   const list = payload?.model_remains ?? payload?.data?.model_remains;
   if (Array.isArray(list) && list.length) {
@@ -432,27 +498,69 @@ export async function fetchProviderQuota({
   const provider = detectProvider(model);
   const entry = readEntry(provider, env);
   const adapter = classify({ providerId: provider, baseURL: entry.baseURL, name: entry.name });
-  const spec = adapter ? PLAN_ADAPTERS.get(adapter) : undefined;
-  if (!spec) return { ok: false, reason: 'no-provider', provider, kind: null, adapter: '', label: '' };
+  const plan = adapter ? PLAN_ADAPTERS.get(adapter) : undefined;
+  const balance = adapter ? BALANCE_ADAPTERS.get(adapter) : undefined;
+  if (!plan && !balance) {
+    return { ok: false, reason: 'no-provider', provider, kind: null, adapter: '', label: '' };
+  }
+  const kind = plan ? 'plan' : 'balance';
+  const label = (plan ?? balance).label;
 
   const key = resolveKey(provider, adapter, storedKey, entry);
-  if (!key) return { ok: false, reason: 'no-key', provider, kind: 'plan', adapter, label: spec.label };
+  if (!key) return { ok: false, reason: 'no-key', provider, kind, adapter, label };
 
   const doFetch = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;
   if (typeof doFetch !== 'function') {
-    return { ok: false, reason: 'network', provider, kind: 'plan', adapter, label: spec.label };
+    return { ok: false, reason: 'network', provider, kind, adapter, label };
   }
 
   const host = hostOf(entry.baseURL);
   const path = pathOf(entry.baseURL);
+
+  if (balance) {
+    const url = typeof balance.url === 'function' ? balance.url({ host }) : balance.url;
+    let response;
+    try {
+      response = await doFetch(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+      });
+    } catch {
+      return { ok: false, reason: 'network', provider, kind, adapter, label };
+    }
+    if (!response || typeof response !== 'object') {
+      return { ok: false, reason: 'network', provider, kind, adapter, label };
+    }
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, reason: 'unauthorized', provider, kind, adapter, label };
+    }
+    if (!response.ok) return { ok: false, reason: 'network', provider, kind, adapter, label };
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      return { ok: false, reason: 'parse', provider, kind, adapter, label };
+    }
+    let parsed;
+    try {
+      parsed = balance.parse(payload);
+    } catch {
+      return { ok: false, reason: 'parse', provider, kind, adapter, label };
+    }
+    if (!parsed || !Number.isFinite(parsed.amount)) {
+      return { ok: false, reason: 'parse', provider, kind, adapter, label };
+    }
+    return { ok: true, provider, kind, adapter, label, balance: parsed, fetchedAtMs: now() };
+  }
+
   const preference = `${adapter}:${region}:${host}`;
   const preferredUrl = endpointMemory.get(preference);
-  const endpoints = spec.endpoints({ region, host, path });
+  const endpoints = plan.endpoints({ region, host, path });
   const ordered = preferredUrl
     ? [preferredUrl, ...endpoints.filter((url) => url !== preferredUrl)]
     : endpoints;
-  const style = spec.auth({ host });
-  const styles = spec.retryOtherAuth ? [style, otherStyle(style)] : [style];
+  const style = plan.auth({ host });
+  const styles = plan.retryOtherAuth ? [style, otherStyle(style)] : [style];
 
   let sawUnauthorized = false;
   let sawPayload = false;
@@ -482,7 +590,7 @@ export async function fetchProviderQuota({
 
       let businessFailure = null;
       try {
-        businessFailure = spec.failure ? spec.failure(payload) : null;
+        businessFailure = plan.failure ? plan.failure(payload) : null;
       } catch {
         businessFailure = 'parse';
       }
@@ -494,7 +602,7 @@ export async function fetchProviderQuota({
 
       let parsed;
       try {
-        parsed = spec.parse(payload);
+        parsed = plan.parse(payload);
       } catch {
         break;
       }
@@ -506,7 +614,7 @@ export async function fetchProviderQuota({
         provider,
         kind: 'plan',
         adapter,
-        label: spec.label,
+        label,
         plan: typeof parsed.plan === 'string' ? parsed.plan : null,
         windows: parsed.windows,
         fetchedAtMs: now(),
@@ -515,5 +623,5 @@ export async function fetchProviderQuota({
   }
 
   const reason = sawUnauthorized ? 'unauthorized' : sawPayload ? 'parse' : 'network';
-  return { ok: false, reason, provider, kind: 'plan', adapter, label: spec.label };
+  return { ok: false, reason, provider, kind, adapter, label };
 }
