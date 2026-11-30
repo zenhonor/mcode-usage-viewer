@@ -36,6 +36,7 @@ const VERSION_MAX_BYTES = 32 * 1024;
 const MANIFEST_MAX_BYTES = 12 * 1024 * 1024;
 const LOCK_STALE_MS = 10 * 60 * 1000;
 const USER_AGENT = 'mcode-usage-viewer';
+const PLUGIN_MANIFEST = '.minimax-plugin/plugin.json';
 
 export function pluginDataDir(env = process.env) {
   return join(resolveDataDir(env), 'v2', 'plugin-data', 'mcode-usage-viewer');
@@ -51,6 +52,11 @@ export function backupDir(env = process.env) {
 
 export function lockPath(env = process.env) {
   return join(pluginDataDir(env), 'update.lock');
+}
+
+function foldPath(value) {
+  const path = typeof value === 'string' ? value : '';
+  return process.platform === 'win32' ? path.toLowerCase() : path;
 }
 
 export function readJson(path, fallback = null) {
@@ -77,9 +83,8 @@ export function isInstalledPackage(root, env = process.env) {
   if (existsSync(join(root, '.minimax-plugin', 'install.json'))) return true;
   const target = resolve(root);
   const pluginsRoot = resolve(resolveDataDir(env), 'plugins');
-  const normalize = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
-  const a = normalize(target);
-  const b = normalize(pluginsRoot);
+  const a = foldPath(target);
+  const b = foldPath(pluginsRoot);
   return a === b || a.startsWith(b + sep);
 }
 
@@ -213,7 +218,7 @@ function resultFromCache(currentVersion, cached, state, cachedFlag) {
     currentVersion,
     latestVersion: cached?.version ?? '',
     available: Boolean(cached && isNewer(cached.version, currentVersion)),
-    notes: cached?.notes ?? '',
+    notes: (cached?.notes ?? '').slice(0, 4000),
     publishedAt: cached?.publishedAt ?? '',
     checkedAt: Number.isFinite(state.lastSuccessAt)
       ? state.lastSuccessAt
@@ -298,6 +303,11 @@ export async function installUpdate({
       return { ok: false, reason: 'io', restored };
     }
 
+    if (readCurrentVersion(root) !== manifest.version) {
+      const restored = restoreFromBackup({ root, env });
+      return { ok: false, reason: 'verify', restored };
+    }
+
     return {
       ok: true,
       currentVersion,
@@ -327,43 +337,23 @@ export function rollbackUpdate({ root, env = process.env, now = Date.now() } = {
 }
 
 export function orderFilesForWrite(files) {
-  return [...files].sort((a, b) => {
-    const aVersion = a.path === '.minimax-plugin/plugin.json';
-    const bVersion = b.path === '.minimax-plugin/plugin.json';
-    if (aVersion === bVersion) return 0;
-    return aVersion ? 1 : -1;
-  });
+  return orderPluginLast(files, (file) => file.path);
 }
 
 export function writePackageFiles({ root, files }) {
-  const keep = new Set(files.map((file) => file.path));
   for (const file of orderFilesForWrite(files)) {
     const target = resolve(root, file.path);
     if (!isInside(root, target)) throw new Error('path escaped package');
     writeFileAtomic(target, file.buffer);
   }
-  for (const relative of walkFiles(root)) {
-    if (keep.has(relative)) continue;
-    if (relative === '.minimax-plugin/types' || relative.startsWith('.minimax-plugin/types/')) continue;
-    if (relative === '.minimax-plugin/install.json') continue;
-    if (relative.includes('.tmp-')) {
-      try { unlinkSync(join(root, relative)); } catch { /* best effort */ }
-      continue;
-    }
-    unlinkSync(join(root, relative));
-  }
+  prunePackage(root, files.map((file) => file.path));
 }
 
 export function restoreFromBackup({ root, env = process.env }) {
   const meta = readBackup(env);
   if (!meta || !Array.isArray(meta.files)) return false;
   const base = backupDir(env);
-  const ordered = [...meta.files].sort((a, b) => {
-    const aVersion = a === '.minimax-plugin/plugin.json';
-    const bVersion = b === '.minimax-plugin/plugin.json';
-    if (aVersion === bVersion) return 0;
-    return aVersion ? 1 : -1;
-  });
+  const ordered = orderPluginLast(meta.files, (relative) => relative);
   try {
     for (const relative of ordered) {
       const safe = safeRelativePath(relative);
@@ -373,20 +363,15 @@ export function restoreFromBackup({ root, env = process.env }) {
       if (!isInside(root, to)) return false;
       mkdirSync(dirname(to), { recursive: true });
       const tmp = join(dirname(to), `.${basename(to)}.tmp-${process.pid}`);
-      copyFileSync(from, tmp);
-      replaceFile(tmp, to);
-    }
-    const keep = new Set(meta.files);
-    for (const relative of walkFiles(root)) {
-      if (keep.has(relative)) continue;
-      if (relative === '.minimax-plugin/types' || relative.startsWith('.minimax-plugin/types/')) continue;
-      if (relative === '.minimax-plugin/install.json') continue;
-      if (relative.includes('.tmp-')) {
-        try { unlinkSync(join(root, relative)); } catch { /* best effort */ }
-        continue;
+      try {
+        copyFileSync(from, tmp);
+        replaceFile(tmp, to);
+      } catch (error) {
+        try { unlinkSync(tmp); } catch { /* best effort */ }
+        throw error;
       }
-      unlinkSync(join(root, relative));
     }
+    prunePackage(root, meta.files);
     return true;
   } catch {
     return false;
@@ -446,7 +431,11 @@ function createBackup({ root, env, version, now }) {
 
 function acquireLock(env, now) {
   const path = lockPath(env);
-  mkdirSync(dirname(path), { recursive: true });
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+  } catch {
+    return { ok: false, reason: 'io', release: () => {} };
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const fd = openSync(path, 'wx', 0o600);
@@ -502,10 +491,36 @@ function walkFiles(root, prefix = '') {
 }
 
 function isInside(root, target) {
-  const base = resolve(root);
-  const normalizedBase = process.platform === 'win32' ? base.toLowerCase() : base;
-  const normalizedTarget = process.platform === 'win32' ? target.toLowerCase() : target;
-  return normalizedTarget === normalizedBase || normalizedTarget.startsWith(normalizedBase + sep);
+  const base = foldPath(resolve(root));
+  const normalizedTarget = foldPath(target);
+  return normalizedTarget === base || normalizedTarget.startsWith(base + sep);
+}
+
+function orderPluginLast(items, key) {
+  return [...items].sort((a, b) => {
+    const aVersion = foldPath(key(a)) === PLUGIN_MANIFEST;
+    const bVersion = foldPath(key(b)) === PLUGIN_MANIFEST;
+    if (aVersion === bVersion) return 0;
+    return aVersion ? 1 : -1;
+  });
+}
+
+function prunePackage(root, keep) {
+  const normalizedKeep = new Set([...keep].map(foldPath));
+  // Without the version marker nothing identifies the package; refuse to prune rather than
+  // risk deleting the marker or the payload it was just written alongside.
+  if (!normalizedKeep.has(PLUGIN_MANIFEST)) return;
+  for (const relative of walkFiles(root)) {
+    if (normalizedKeep.has(foldPath(relative))) continue;
+    const folded = foldPath(relative);
+    if (folded === '.minimax-plugin/types' || folded.startsWith('.minimax-plugin/types/')) continue;
+    if (folded === '.minimax-plugin/install.json') continue;
+    if (relative.includes('.tmp-')) {
+      try { unlinkSync(join(root, relative)); } catch { /* best effort */ }
+      continue;
+    }
+    unlinkSync(join(root, relative));
+  }
 }
 
 function writeFileAtomic(target, buffer) {
