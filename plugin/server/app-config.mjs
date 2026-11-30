@@ -5,8 +5,9 @@ import { resolveDataDir } from './stats.mjs';
 
 // This is deliberately not a YAML parser. It reads the small machine-written
 // subset of <dataDir>/config.yaml this feature needs: a top-level section, one
-// named entry, and apiKey/baseURL directly under it or under options.
-const EMPTY_ENTRY = { apiKey: '', baseURL: '' };
+// named entry, apiKey/baseURL directly under it or under options, and the
+// entry's own name/api (never the ones under options).
+const EMPTY_ENTRY = { apiKey: '', baseURL: '', name: '', api: '' };
 
 export function appConfigPath(env = process.env) {
   return join(resolveDataDir(env), 'config.yaml');
@@ -144,12 +145,16 @@ export function readProviderEntry(section, name, env = process.env) {
     let directUrl = '';
     let optionsKey = '';
     let optionsUrl = '';
+    let entryName = '';
+    let entryApi = '';
     for (let i = entryStart + 1; i < entryEnd; i += 1) {
       const parsed = parseLine(lines[i]);
       if (!parsed) continue;
       if (parsed.indent === directIndent) {
         if (parsed.key === 'apiKey') directKey = unquote(parsed.value);
         else if (parsed.key === 'baseURL') directUrl = unquote(parsed.value);
+        else if (parsed.key === 'name') entryName = unquote(parsed.value);
+        else if (parsed.key === 'api') entryApi = unquote(parsed.value);
       } else if (
         optionsIndent !== null &&
         parsed.indent === optionsIndent &&
@@ -161,7 +166,12 @@ export function readProviderEntry(section, name, env = process.env) {
       }
     }
 
-    return { apiKey: directKey || optionsKey, baseURL: directUrl || optionsUrl };
+    return {
+      apiKey: directKey || optionsKey,
+      baseURL: directUrl || optionsUrl,
+      name: entryName,
+      api: entryApi,
+    };
   } catch {
     return { ...EMPTY_ENTRY };
   }

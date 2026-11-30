@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 import { appConfigPath, isUsableKey, looksLikeMinimaxKey, readProviderEntry } from './app-config.mjs';
 
-const EMPTY = { apiKey: '', baseURL: '' };
+const EMPTY = { apiKey: '', baseURL: '', name: '', api: '' };
 const OC_KEY = 'oc_sk_test_0000000000000000';
 const ZAI_KEY = 'zai_test_000000000000000000';
 
@@ -37,10 +37,14 @@ custom_provider:
     assert.deepEqual(readProviderEntry('custom_provider', 'opencode-go', env), {
       apiKey: OC_KEY,
       baseURL: 'https://opencode.ai/inference/go/openai/v1',
+      name: '',
+      api: '',
     });
     assert.deepEqual(readProviderEntry('provider', 'minimax', env), {
       apiKey: 'sk-xxx',
       baseURL: 'https://agent.minimax.cn/mavis/api/v1/llm/v1',
+      name: '',
+      api: '',
     });
     assert.deepEqual(readProviderEntry('provider', 'missing', env), EMPTY);
     assert.ok(appConfigPath(env).startsWith(dir));
@@ -101,10 +105,14 @@ test('tolerates CRLF, quotes, comments, and blank lines', () => {
     assert.deepEqual(readProviderEntry('custom_provider', 'opencode-go', env), {
       apiKey: OC_KEY,
       baseURL: 'https://opencode.ai/inference/go/openai/v1',
+      name: '',
+      api: '',
     });
     assert.deepEqual(readProviderEntry('provider', 'minimax', env), {
       apiKey: 'sk-cp-quoted-value',
       baseURL: '',
+      name: '',
+      api: '',
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -130,16 +138,22 @@ test('ignores keys that belong to a nested models block', () => {
   zai:
     options:
       apiKey: ${ZAI_KEY}
+      name: options-level-name-must-not-win
+      api: options-level-api-must-not-win
 `,
     );
 
     assert.deepEqual(readProviderEntry('custom_provider', 'opencode-go', env), {
       apiKey: OC_KEY,
       baseURL: 'https://opencode.ai/inference/go/openai/v1',
+      name: 'OpenCode Go',
+      api: '',
     });
     assert.deepEqual(readProviderEntry('custom_provider', 'zai', env), {
       apiKey: ZAI_KEY,
       baseURL: '',
+      name: '',
+      api: '',
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -161,6 +175,8 @@ test('prefers a direct apiKey over one under options', () => {
     assert.deepEqual(readProviderEntry('provider', 'minimax', env), {
       apiKey: 'direct-key-value',
       baseURL: '',
+      name: '',
+      api: '',
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -179,6 +195,8 @@ test('returns empty strings for missing, malformed, and unreadable files', () =>
     assert.deepEqual(readProviderEntry('provider', 'minimax', env), {
       apiKey: '',
       baseURL: '',
+      name: '',
+      api: '',
     });
 
     rmSync(appConfigPath(env), { force: true });
@@ -205,6 +223,29 @@ custom_provider:
     );
     assert.equal(readProviderEntry('provider', 'minimax', env).apiKey, 'provider-section-key');
     assert.equal(readProviderEntry('custom_provider', 'zai', env).apiKey, 'custom-section-key');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readProviderEntry also returns the display name and the api style', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hud-appcfg-'));
+  try {
+    writeFileSync(join(dir, 'config.yaml'), [
+      'custom_provider:',
+      '  zhipu-ai-coding-plan:',
+      '    name: Zhipu AI Coding Plan',
+      '    kind: custom',
+      '    api: anthropic-messages',
+      '    options:',
+      '      baseURL: https://open.bigmodel.cn/api/coding/paas/v4',
+      '      apiKey: sk-cp-0000000000000000000000000000',
+      '',
+    ].join('\n'), 'utf8');
+    const entry = readProviderEntry('custom_provider', 'zhipu-ai-coding-plan', { MINIMAX_DATA_DIR: dir });
+    assert.equal(entry.name, 'Zhipu AI Coding Plan');
+    assert.equal(entry.api, 'anthropic-messages');
+    assert.equal(entry.baseURL, 'https://open.bigmodel.cn/api/coding/paas/v4');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
