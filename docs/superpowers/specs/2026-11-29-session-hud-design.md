@@ -1,6 +1,6 @@
 # 会话状态条（session-hud）设计
 
-日期：2026-11-29
+日期：2026-11-29（v3 增量：2026-11-30）
 状态：待评审
 
 ## 1. 背景
@@ -333,3 +333,222 @@ Key 只发往该 provider 自己的域名，绝不跨 provider 复用，绝不�
 1. opencode-go 的 `/zen/go/v1/usage` 未文档化，随时可能变形态；适配器必须容错，且失败时隐藏而非显示错误数字。
 2. zai 新版积分套餐（2026-07 改版）可能需要 `?type=` 与组织/项目头；本账号不需要，其它账号可能会。
 3. 月度窗口的单位是美元额度而非请求数，UI 只能说“剩余百分比”，不能承诺具体金额。
+
+---
+
+# 附：v3 增量 —— 口径修正、上下文占用、子代理、provider 扩展（2026-11-30）
+
+v3 的主题是**把数字改对，再把面铺开**。四个决策已由用户在本轮确认：
+
+| 决策 | 选择 |
+| --- | --- |
+| 状态条 t/s 主指标 | 纯生成速度（`Σoutput ÷ Σdecode`），端到端吞吐只在详情页 |
+| provider 适配范围 | 套餐类（窗口 + 百分比）与余额类（金额）都做 |
+| 子代理用量 | 合计进状态条，详情页拆「主会话 / 子代理 / 合计」 |
+| 状态条布局 | 显式两行分组（性能一行，用量与额度一行） |
+
+这两处旧结论由 v3 显式推翻，后文以此为准：
+
+- v1 §2 目标 3「数字与 `mcode-usage-monitor` 看板口径一致」**作废**：看板用的 `Σoutput ÷ Σrequest_duration_ms` 被实测证明是把 prefill 算进速度的端到端口径（见 v3-1），状态条改用 decode 口径；看板装不装都不影响本插件，插件对它没有运行时依赖。
+- v1 §2 非目标「上下文占用百分比与六段构成：内置控件已有，不重复」**作废**：v3 在状态条给一个百分比 Tag、在详情页给六段构成，理由是要和 token 用量放在同一处读，且内置控件的占用不参与扩展可用的状态。
+
+## v3-1 实测依据（2026-11-30，本机会话 48 次调用）
+
+`local_runtime_message_rows.data_json.usage` 的真实字段（每条 assistant 消息一份快照）：
+
+```json
+{"total_tokens":55491,"context_window":1000000,
+ "input_tokens":2417,"output_tokens":210,"cache_read":52864,
+ "decode_duration_ms":993,"request_duration_ms":3108}
+```
+
+同一条消息还带 `context_usage`：
+
+```json
+{"context_window_tokens":1000000,"used_tokens":116129,
+ "total_count_source":"PROVIDER_USAGE_ANCHORED",
+ "components":[{"kind":"SYSTEM_PROMPT","tokens":4201},{"kind":"MEMORY","tokens":0},
+               {"kind":"TOOLS","tokens":14130},{"kind":"SKILLS","tokens":4092},
+               {"kind":"MESSAGES","tokens":2799},{"kind":"OTHER","tokens":0}]}
+```
+
+`components` 各项之和在本机等于 `used_tokens`；`used_tokens` 是**本次请求的提示词占用**，不含本次输出。
+
+t/s 两种口径的实测差（同一会话）：
+
+| 口径 | 公式 | 本会话 |
+| --- | --- | --- |
+| 现行（v2） | `Σoutput ÷ Σrequest_duration_ms` | 92.3 t/s（Σrequest 261.3 s） |
+| 生成速度 | `Σoutput ÷ Σdecode_duration_ms` | 149.6 t/s（Σdecode 161.3 s） |
+| 单次调用中位数 | output ÷ 单次时长 | 81.7 vs 174.5（差 2.1 倍） |
+
+`decode_duration_ms` 在运行时源码里的定义是「首 token → 末 token」，`request_duration_ms` 是整个请求（含排队、prefill、网络）。因此 v2 的数字随上下文变长持续走低，含义是「端到端吞吐」，不是模型速度。
+
+子代理实测：派一个 `explore` 子代理后，数据库里出现独立会话 `session_kind='task'`、`parent_session_id=<父会话>`、`purpose='local-background-task:bg_…'`；它的 9 次调用与 4131 输出全部记在**自己的 `session_id`** 下，`agent_name='explore'`。v2 的 `session_stats` 只按单个 `session_id` 过滤，所以父会话的 token 与 t/s **不含子代理**。
+
+provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go` 与 `zhipu-ai-coding-plan`（后者 `baseURL=https://open.bigmodel.cn/api/coding/paas/v4`，`api=anthropic-messages`）。v2 注册表只登记了 `custom_provider:zai`，因此**智谱的额度从来没有被查到过**。
+
+## v3-2 `session_stats` v3
+
+入参：`{ sessionId: string }`
+
+出参（成功）：
+
+```json
+{"ok":true,"sessionId":"mvs_…","model":"custom_provider:opencode-go/deepseek-v4.1-flash",
+ "turns":1,"calls":48,
+ "input":117556,"cacheRead":3459968,"output":24135,"hitRate":96.7,
+ "tpsGen":149.6,"tpsE2E":92.3,"decodeMs":161290,"requestMs":261346,
+ "context":{"used":116129,"window":1000000,"percent":11.6,
+            "totalSource":"PROVIDER_USAGE_ANCHORED",
+            "components":[{"kind":"SYSTEM_PROMPT","tokens":4201}]},
+ "groups":{"main":{"calls":39,"input":…,"cacheRead":…,"output":…,"hitRate":…,"tpsGen":…,"tpsE2E":…,"decodeMs":…},
+           "sub": {"calls":9,"input":…,"cacheRead":…,"output":…,"hitRate":…,"tpsGen":…,"tpsE2E":…,"decodeMs":…}},
+ "recent":[{"atMs":1796009981628,"group":"main","input":459,"cacheRead":55168,"output":420,"tps":196.1}]}
+```
+
+口径：
+
+| 量 | 公式 / 来源 |
+| --- | --- |
+| `calls` | 按 `msg_id` 去重后的 assistant 消息数（v2 的 `turns` 其实是它） |
+| `turns` | `COUNT(DISTINCT COALESCE(turn_id, msg_id))`，真用户轮 |
+| `input` / `cacheRead` / `output` | 同 v2，但范围是**会话树**（见下） |
+| `hitRate` | `cacheRead ÷ (cacheRead + input) × 100`，`input > 0` 时封顶 99.99 |
+| `tpsGen` | `Σoutput ÷ (Σdecode_duration_ms / 1000)`，一位小数；分母 0 或缺失时 `null` |
+| `tpsE2E` | `Σoutput ÷ (Σrequest_duration_ms / 1000)`，同上 |
+| `context` | **只取根会话**最近一条带 `context_usage` 的行；`percent = used ÷ window × 100`（一位小数）；缺字段则 `context: null` |
+| `recent` | 会话树内最近 5 次调用，倒序，带 `group`；`recent[].tps` 是该次调用的 **decode 口径**（`output ÷ decode_duration_ms`），与 `tpsGen` 同源 |
+
+会话树：以入参 `sessionId` 为根，`WITH RECURSIVE` 沿 `local_runtime_sessions.parent_session_id` 向下展开，**只收 `session_kind = 'task'` 的子节点**（用户手工 fork 的分支不是子代理），深度上限 8 防环。取数 SQL 改成 `WHERE session_id IN (SELECT id FROM tree)`。`groups.main` 只含根会话，`groups.sub` 是其余；顶层数字是两者之和。
+
+**不包含**：`local_runtime_session_sidechats`（侧聊）与其它工作区里的会话。`local_runtime_token_usage` 只作交叉校验，不再作为主数据源（它没有时长字段）。
+
+## v3-3 provider 层
+
+### 识别
+
+按顺序，先命中先用：
+
+1. `model` 的第一段（`custom_provider:<段名>` 或 `<provider>`）。
+2. `config.yaml` 里该段的 `options.baseURL` → 取 host（+ path 关键字）。
+3. 段名、`name` 归一化成小写连字符串后做别名匹配。
+4. 都不中 → `no-provider`（整段隐藏，不报错）。
+
+`app-config.mjs` 的 `readProviderEntry` 返回值从 `{ apiKey, baseURL }` 扩到 `{ apiKey, baseURL, name, api }`，仍是那个不开源的 YAML 子集解析器。
+
+### 套餐类适配器（窗口 + 百分比）
+
+| kind | 识别 | 端点 | 鉴权 | 窗口 |
+| --- | --- | --- | --- | --- |
+| `minimax` | host `api.minimaxi.com` / `api.minimax.io`，或段名 `minimax` | `/v1/api/openplatform/coding_plan/remains`，失败回退 `/v1/token_plan/remains` | Bearer | 5h + 周 |
+| `zhipu` | host `open.bigmodel.cn` / `api.z.ai` / `api.zhipuai.cn`，或别名 `zai`/`zhipu`/`glm` | `/api/monitor/usage/quota/limit` | `open.bigmodel.cn` 用**裸 Key**（不加 Bearer），`api.z.ai` 用 Bearer；401 时换另一种再试一次 | 5h（`unit=3`）+ 周（`unit=6`）+ 工具/月（`TIME_LIMIT`） |
+| `kimi` | host `api.kimi.com`，或别名 `kimi`/`kimi-coding` | `/coding/v1/usages` | Bearer | 5h + 7d + 月；新套餐 `usages.limit_5h/limit_7d/limit_month_*` 与老 `limits[]/usage` 两套解析 |
+| `opencode-go` | host `opencode.ai`（path 含 `/zen/go` 或 `/inference/go`），或别名 `opencode`/`opencode-go` | `/zen/go/v1/usage`，失败回退 `/inference/go/v1/usage` | Bearer | 5h/周/月（沿用 v2 实测形状） |
+| `mimo` | host `*.xiaomimimo.com`，或别名 `mimo`/`xiaomi` | `/v1/platform/token_plan` | Bearer（`tp-` Key） | 套餐窗口 |
+
+端点回退规则：按表内顺序试，**第一个 2xx 且解析出窗口的端点被记住**（进程内），下次直接用它；只有全部 401 才判 `unauthorized`，其余全失败判 `network`/`parse`。回退只发生在同一个 provider 自己的域名内。
+
+### 余额类适配器（金额，无窗口）
+
+| kind | 端点 | 取值 |
+| --- | --- | --- |
+| `deepseek` | `https://api.deepseek.com/user/balance` | `balance_infos[]`：优先 `currency==='CNY'`，否则第一条的 `total_balance` |
+| `siliconflow` | `https://api.siliconflow.cn/v1/user/info`（国际 `api.siliconflow.com`） | `data.totalBalance` |
+| `openrouter` | `https://openrouter.ai/api/v1/credits` | `data.total_credits - data.total_usage`，币种 USD；`total_credits` 为 0/缺失 → `parse`，不显示负数 |
+| `stepfun` | `https://api.stepfun.com/v1/accounts` | `balance` |
+| `novita` | `https://api.novita.ai/v3/user/balance` | `availableBalance ÷ 10000` |
+| `moonshot` | host `api.moonshot.cn` / `api.moonshot.ai` | `/v1/users/me/balance` → `data.available_balance`（**cc-switch 未覆盖，按官方文档**） |
+
+### 明确不做
+
+| 目标 | 原因 |
+| --- | --- |
+| Claude / Codex / Gemini 订阅额度 | 只能 OAuth 登录态（`/api/oauth/usage`、`chatgpt.com/backend-api/wham/usage`、`cloudcode-pa`），本插件只持 API Key |
+| 智谱团队版 | 必须带 `bigmodel-organization` + `bigmodel-project`，单 Key 查不到 |
+| 火山方舟 | AK/SK HMAC 签名，不是推理 Key |
+| ZenMux | 额度端点要求把 Key 发往用户自填的 `base_url`，与「主机名写死」的安全约束冲突；除非将来显式放行该例外 |
+
+### 归一化输出
+
+```json
+{"ok":true,"provider":"custom_provider:zhipu-ai-coding-plan","kind":"plan","adapter":"zhipu",
+ "label":"Zhipu AI Coding Plan","plan":null,
+ "windows":[{"id":"5h","label":"5 小时","usedPercent":9,"remainingPercent":91,"resetAtMs":1795983811000}],
+ "fetchedAtMs":1795974300000}
+```
+
+```json
+{"ok":true,"provider":"custom_provider:deepseek","kind":"balance","adapter":"deepseek",
+ "label":"DeepSeek","balance":{"amount":12.34,"currency":"CNY"},"fetchedAtMs":1795974300000}
+```
+
+- `kind` 只有 `plan` / `balance` 两值，UI 据此分支。
+- `windows` 一律给「剩余百分比」；`resetAtMs` 统一 epoch 毫秒。
+- 失败：`{ ok:false, reason:'no-provider'|'no-key'|'unauthorized'|'network'|'parse'|'io' }`，`provider`/`adapter` 照常带。
+- Key 来源不变：minimax 用插件自己存的订阅 Key（形态校验），其余用 `config.yaml` 该段的 `apiKey` / `options.apiKey`，占位符（含 `xxx`、长度 < 20）视为未配置。
+
+## v3-4 状态条
+
+显式两行，不再依赖自动换行：
+
+```
+第一行：[缓存 97%]  [150.0 t/s]  [上下文 12%]
+第二行：[入 3.6M · 出 24.1k]  [5h 91%]  [周 80%]   ⟨详情⟩
+```
+
+- 第一行是「现在有多快 / 还剩多少余量」，第二行是「一共用了多少 / 套餐还剩多少」。
+- `Tag` 文案：缓存命中率取整；t/s 一位小数且带单位；上下文取整；token 用 `1.24M / 45.2k / 980`。
+- tone 规则：命中率 < 30% → warning；上下文 ≥ 70% → warning，≥ 90% → danger；额度窗口剩余 < 10% → warning；`unauthorized` → `Key 失效`（danger）；`stale` 末尾 `过期`。
+- 余额型 provider 显示 `[余额 ¥12.34]` 代替窗口 Tag；`currency` 不认识时显示 `12.34 USD`。
+- 额度/余额/上下文任一无值就整块不画，不留 `—` 占位；`turns === 0` 时仍只有详情按钮。
+- 详情按钮：`icon: 'kanban'`（可用图标集里没有 gauge/chart）。
+
+## v3-5 详情页
+
+1. **会话用量**：模型（`provider/model`，现在缺）· 轮次与调用次数 · 输入（缓存 + 非缓存）· 输出 · 命中率 · 生成速度 + 端到端 · 累计生成时长。
+2. **主会话与子代理**：三行（main / sub / 合计），各列调用次数、输出、生成速度；无子代理时整组省略。
+3. **上下文**：`116.1k / 1.00M（11.6%）`，下面按分量一行一个（系统提示 / 记忆 / 工具 / 技能 / 消息 / 其他），0 的分量省略。
+4. **套餐额度或余额**：provider 名 + 档位（有则显示）+ 每窗一行「剩余 X%，Y 后重置」+「最近查询 HH:MM」；余额型改为「余额 ¥12.34」。未注册 provider 整组隐藏；MiniMax 兜底 Key 表单的显示条件不变。
+5. **最近 5 次调用**：`HH:MM:SS · 入 X / 缓存 Y / 出 Z · N t/s`，子代理行加一个 `子` 标记。
+
+标题区保持「会话状态 + 一句说明 + 卡片」，`await next()` 仍是最后一个子节点。
+
+## v3-6 刷新与降级
+
+| 场景 | 行为 |
+| --- | --- |
+| `turn.complete` | 重取 `session_stats`（会话树，含子代理） |
+| 60 s ticker | 只刷额度/余额，退避规则同 v2（5→10→20→30 分钟） |
+| 子代理运行中 | 父会话状态条不会实时跳字，要等本轮结束；这是已知限制，不为它加轮询 |
+| 任一字段缺失 | 该块隐藏，不画 `0`、不画 `—` |
+| 端点 404 / 形态变化 | 回退到备选端点；都失败标「额度过期」并保留上次值 |
+
+## v3-7 安全
+
+- 新增的 host 全部写死常量；`baseURL` 只参与**识别**，不参与**请求**（ZenMux 因此不做）。
+- 每个 provider 的 Key 只发往它自己的域名；智谱的裸 Authorization 与 Bearer 两种形态都只发 `open.bigmodel.cn` / `api.z.ai`。
+- 余额接口同样是只读 GET，不带请求体；返回只取金额与币种，原始 JSON 不入 state、不入日志。
+- `context_usage.components` 只含计数，不含文本，可以安全进 state。
+
+## v3-8 测试
+
+- `stats.test.mjs`：`turns` 按 `turn_id`、`calls` 按 `msg_id`；`tpsGen` 用 decode、`tpsE2E` 用 request；两层 task 子会话递归且分支会话不计入；`context` 缺失时为 `null`；`components` 求和与 `used` 一致时原样透传。
+- `providers.test.mjs`：8 个 host 的 kind 识别；段名/显示名别名兜底；智谱按 host 选鉴权形态且 401 换形态一次；端点回退后记住命中项；全 401 判 `unauthorized`；6 种余额响应各一条；OpenRouter 零余额判 `parse` 不显示负数。
+- `register.test.tsx`：两行布局各 Tag 存在；上下文 70/90 的 tone 切换；余额 Tag；子代理三行；t/s 一位小数；无 provider 时额度整块不出。
+
+## v3-9 验收
+
+1. 本机 `zhipu-ai-coding-plan`（`open.bigmodel.cn`）**不改任何配置**就能出 5h/周两个窗口。
+2. 状态条 t/s 与 `Σoutput ÷ Σdecode` 差 ≤ 0.1；详情页同时给出端到端值。
+3. 状态条上下文百分比与最近一条 `context_usage` 的 `used ÷ window` 差 ≤ 0.1。
+4. 派一个子代理后，状态条 token 与调用次数增加，详情页三行数字自洽。
+5. DeepSeek 余额型 provider 显示 `余额 ¥…`。
+6. 断网、Key 失效、字段缺失三种情况下不崩、不显示错误数字；未注册 provider 整段消失。
+
+## v3-10 未验证项（实现前先打一次真实响应）
+
+1. **Kimi 新套餐字段**（`usages.limit_5h/limit_7d/limit_month_*` 的 `used_ratio`、`reset_time`）：来自 cc-switch 源码，本机无 Kimi Key，未实测。
+2. **小米 MiMo Token Plan** 的字段路径：只确认了端点与 `tp-` Key，字段未读到。
+3. **MiniMax 两个端点**哪个可用：cc-switch 用 `/v1/api/openplatform/coding_plan/remains`，v2 用 `/v1/token_plan/remains`，两者都可能随账号不同；按回退实现并在真实 Key 上各打一次。
+4. **StepFun / Novita** 的字段名来自 cc-switch `balance.rs`，未本机验证。
