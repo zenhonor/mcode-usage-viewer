@@ -444,12 +444,12 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 | kind | 识别 | 端点 | 鉴权 | 窗口 |
 | --- | --- | --- | --- | --- |
 | `minimax` | host `api.minimaxi.com` / `api.minimax.io`，或段名 `minimax` | `/v1/api/openplatform/coding_plan/remains`，失败回退 `/v1/token_plan/remains` | Bearer | 5h + 周 |
-| `zhipu` | host `open.bigmodel.cn` / `api.z.ai` / `api.zhipuai.cn`，或别名 `zai`/`zhipu`/`glm` | `/api/monitor/usage/quota/limit` | `open.bigmodel.cn` 用**裸 Key**（不加 Bearer），`api.z.ai` 用 Bearer；401 时换另一种再试一次 | 5h（`unit=3`）+ 周（`unit=6`）+ 工具/月（`TIME_LIMIT`） |
+| `zhipu` | host `open.bigmodel.cn` / `api.z.ai`，或别名 `zai`/`zhipu`/`glm` | `/api/monitor/usage/quota/limit` | `open.bigmodel.cn` 用**裸 Key**（不加 Bearer），`api.z.ai` 用 Bearer；401 时换另一种再试一次 | 5h（`unit=3`）+ 周（`unit=6`）+ 工具/月（`TIME_LIMIT`） |
 | `kimi` | host `api.kimi.com`，或别名 `kimi`/`kimi-coding` | `/coding/v1/usages` | Bearer | 5h + 7d + 月；新套餐 `usages.limit_5h/limit_7d/limit_month_*` 与老 `limits[]/usage` 两套解析 |
 | `opencode-go` | host `opencode.ai`（path 含 `/zen/go` 或 `/inference/go`），或别名 `opencode`/`opencode-go` | `/zen/go/v1/usage`，失败回退 `/inference/go/v1/usage` | Bearer | 5h/周/月（沿用 v2 实测形状） |
 | `mimo` | host `*.xiaomimimo.com`，或别名 `mimo`/`xiaomi` | `/v1/platform/token_plan` | Bearer（`tp-` Key） | 套餐窗口 |
 
-端点回退规则：按表内顺序试，**第一个 2xx 且解析出窗口的端点被记住**（进程内），下次直接用它；只有全部 401 才判 `unauthorized`，其余全失败判 `network`/`parse`。回退只发生在同一个 provider 自己的域名内。
+端点回退规则：按表内顺序试，**第一个 2xx 且解析出窗口的端点被记住**（进程内），下次直接用它；只要出现过 401/403 且没有任何端点成功，就判 `unauthorized`，其余全失败按「拿到过 2xx 内容 → `parse`，否则 `network`」。回退只发生在同一个 provider 自己的域名内。
 
 ### 余额类适配器（金额，无窗口）
 
@@ -470,6 +470,7 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 | 智谱团队版 | 必须带 `bigmodel-organization` + `bigmodel-project`，单 Key 查不到 |
 | 火山方舟 | AK/SK HMAC 签名，不是推理 Key |
 | ZenMux | 额度端点要求把 Key 发往用户自填的 `base_url`，与「主机名写死」的安全约束冲突；除非将来显式放行该例外 |
+| `api.zhipuai.cn`（智谱另一个套餐域） | 端点与鉴权未验证；在拿到它自己的域名与路径之前不做，避免把 Key 发往 `open.bigmodel.cn` |
 
 ### 归一化输出
 
