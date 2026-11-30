@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { configNameOf, detectProvider, fetchProviderQuota } from './providers.mjs';
+import { classify, configNameOf, detectProvider, fetchProviderQuota, hostOf } from './providers.mjs';
 
 const OC_KEY = 'oc_sk_test_0000000000000000';
 const ZAI_KEY = 'zai_test_000000000000000000';
@@ -126,7 +126,9 @@ test('opencode-go maps rolling/weekly/monthly to 5h/week/month', async () => {
 
   assert.equal(result.ok, true);
   assert.equal(result.provider, 'custom_provider:opencode-go');
-  assert.equal(result.label, 'OpenCode Go');
+  assert.equal(result.kind, 'plan');
+  assert.equal(result.adapter, 'opencode');
+  assert.equal(result.label, 'OpenCode');
   assert.equal(result.plan, null);
   assert.deepEqual(
     result.windows.map((window) => window.id),
@@ -150,7 +152,7 @@ test('opencode-go maps rolling/weekly/monthly to 5h/week/month', async () => {
   assert.equal(result.fetchedAtMs, 1795974300000);
 
   assert.equal(fetchImpl.calls.length, 1);
-  assert.equal(fetchImpl.calls[0].url, 'https://opencode.ai/zen/go/v1/usage');
+  assert.equal(fetchImpl.calls[0].url, 'https://opencode.ai/inference/go/v1/usage');
   assert.equal(fetchImpl.calls[0].init.headers.Authorization, `Bearer ${OC_KEY}`);
 });
 
@@ -167,7 +169,9 @@ test('zai maps token limits and the monthly tool limit, and keeps the plan level
 
   assert.equal(result.ok, true);
   assert.equal(result.provider, 'custom_provider:zai');
-  assert.equal(result.label, 'Zai GLM');
+  assert.equal(result.kind, 'plan');
+  assert.equal(result.adapter, 'zhipu');
+  assert.equal(result.label, 'Zhipu GLM');
   assert.equal(result.plan, 'max');
   assert.deepEqual(
     result.windows.map((window) => window.id),
@@ -238,6 +242,8 @@ test('minimax uses the stored key and treats upstream values as remaining', asyn
 
   assert.equal(result.ok, true);
   assert.equal(result.provider, 'minimax');
+  assert.equal(result.kind, 'plan');
+  assert.equal(result.adapter, 'minimax');
   assert.equal(result.label, 'MiniMax');
   assert.equal(result.plan, null);
   assert.deepEqual(
@@ -254,17 +260,20 @@ test('minimax uses the stored key and treats upstream values as remaining', asyn
   );
   assert.equal(result.windows[0].resetAtMs, 1795960000000);
   assert.equal(result.windows[1].resetAtMs, 1796400000000);
-  assert.equal(fetchImpl.calls[0].url, 'https://api.minimaxi.com/v1/token_plan/remains');
+  assert.equal(
+    fetchImpl.calls[0].url,
+    'https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains',
+  );
   assert.equal(fetchImpl.calls[0].init.headers.Authorization, `Bearer ${MINIMAX_STORED_KEY}`);
 });
 
 test('the minimax endpoint follows the stored region', async () => {
   await withConfig(async (env) => {
     const cases = [
-      ['cn', 'https://api.minimaxi.com/v1/token_plan/remains'],
-      ['global', 'https://api.minimax.io/v1/token_plan/remains'],
+      ['cn', 'https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains'],
+      ['global', 'https://api.minimax.io/v1/api/openplatform/coding_plan/remains'],
       // 未知区域沿用 cn，和 `readConfig` 的归一化一致。
-      ['weird', 'https://api.minimaxi.com/v1/token_plan/remains'],
+      ['weird', 'https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains'],
     ];
     for (const [region, expected] of cases) {
       const fetchImpl = stubFetch(MINIMAX_PAYLOAD);
@@ -295,7 +304,14 @@ test('a foreign stored key never reaches the MiniMax endpoint', async () => {
           fetchImpl,
         });
         assert.equal(fetchImpl.calls.length, 0, 'a foreign key must not trigger a request');
-        assert.deepEqual(result, { ok: false, reason: 'no-key', provider: 'minimax', label: 'MiniMax' });
+        assert.deepEqual(result, {
+          ok: false,
+          reason: 'no-key',
+          provider: 'minimax',
+          kind: 'plan',
+          adapter: 'minimax',
+          label: 'MiniMax',
+        });
       }
     },
     'logLevel: info\n',
@@ -317,6 +333,8 @@ test('minimax maps a business login error to unauthorized and any other business
       ok: false,
       reason: 'unauthorized',
       provider: 'minimax',
+      kind: 'plan',
+      adapter: 'minimax',
       label: 'MiniMax',
     });
 
@@ -329,7 +347,14 @@ test('minimax maps a business login error to unauthorized and any other business
         model_remains: [{ current_interval_remaining_percent: 91 }],
       }),
     });
-    assert.deepEqual(other, { ok: false, reason: 'parse', provider: 'minimax', label: 'MiniMax' });
+    assert.deepEqual(other, {
+      ok: false,
+      reason: 'parse',
+      provider: 'minimax',
+      kind: 'plan',
+      adapter: 'minimax',
+      label: 'MiniMax',
+    });
 
     const ok = await fetchProviderQuota({
       model: 'minimax/MiniMax-M3',
@@ -445,7 +470,9 @@ test('unknown payload shapes report parse', async () => {
       ok: false,
       reason: 'parse',
       provider: 'custom_provider:opencode-go',
-      label: 'OpenCode Go',
+      kind: 'plan',
+      adapter: 'opencode',
+      label: 'OpenCode',
     });
 
     const zai = await fetchProviderQuota({
@@ -457,7 +484,9 @@ test('unknown payload shapes report parse', async () => {
       ok: false,
       reason: 'parse',
       provider: 'custom_provider:zai',
-      label: 'Zai GLM',
+      kind: 'plan',
+      adapter: 'zhipu',
+      label: 'Zhipu GLM',
     });
 
     const minimax = await fetchProviderQuota({
@@ -466,7 +495,14 @@ test('unknown payload shapes report parse', async () => {
       env,
       fetchImpl: stubFetch({ model_remains: [] }),
     });
-    assert.deepEqual(minimax, { ok: false, reason: 'parse', provider: 'minimax', label: 'MiniMax' });
+    assert.deepEqual(minimax, {
+      ok: false,
+      reason: 'parse',
+      provider: 'minimax',
+      kind: 'plan',
+      adapter: 'minimax',
+      label: 'MiniMax',
+    });
   });
 });
 
@@ -482,7 +518,9 @@ test('401 and 403 report unauthorized', async () => {
         ok: false,
         reason: 'unauthorized',
         provider: 'custom_provider:opencode-go',
-        label: 'OpenCode Go',
+        kind: 'plan',
+        adapter: 'opencode',
+        label: 'OpenCode',
       });
     }
   });
@@ -490,7 +528,14 @@ test('401 and 403 report unauthorized', async () => {
 
 test('a thrown fetch or a non-2xx response reports network', async () => {
   await withConfig(async (env) => {
-    const zaiFailure = { ok: false, reason: 'network', provider: 'custom_provider:zai', label: 'Zai GLM' };
+    const zaiFailure = {
+      ok: false,
+      reason: 'network',
+      provider: 'custom_provider:zai',
+      kind: 'plan',
+      adapter: 'zhipu',
+      label: 'Zhipu GLM',
+    };
     const thrown = await fetchProviderQuota({
       model: 'custom_provider:zai/glm-4.6',
       env,
@@ -520,7 +565,14 @@ test('an unknown provider reports no-provider without calling the network', asyn
     },
   });
   // 未注册的 provider 也带着自己的标识回来，详情页据此隐藏额度与 Key 表单。
-  assert.deepEqual(result, { ok: false, reason: 'no-provider', provider: 'anthropic', label: '' });
+  assert.deepEqual(result, {
+    ok: false,
+    reason: 'no-provider',
+    provider: 'anthropic',
+    kind: null,
+    adapter: '',
+    label: '',
+  });
   assert.equal(called, false);
 
   // 模型本身不可解析时 provider 才允许是空串。
@@ -532,7 +584,14 @@ test('an unknown provider reports no-provider without calling the network', asyn
       throw new Error('must not fetch');
     },
   });
-  assert.deepEqual(unparsable, { ok: false, reason: 'no-provider', provider: '', label: '' });
+  assert.deepEqual(unparsable, {
+    ok: false,
+    reason: 'no-provider',
+    provider: '',
+    kind: null,
+    adapter: '',
+    label: '',
+  });
   assert.equal(called, false);
 });
 
@@ -550,12 +609,21 @@ test('placeholder-only or missing keys report no-key without calling the network
       env,
       fetchImpl,
     });
-    assert.deepEqual(minimax, { ok: false, reason: 'no-key', provider: 'minimax', label: 'MiniMax' });
+    assert.deepEqual(minimax, {
+      ok: false,
+      reason: 'no-key',
+      provider: 'minimax',
+      kind: 'plan',
+      adapter: 'minimax',
+      label: 'MiniMax',
+    });
 
     assert.deepEqual(await fetchProviderQuota({ model: '', env, fetchImpl }), {
       ok: false,
       reason: 'no-provider',
       provider: '',
+      kind: null,
+      adapter: '',
       label: '',
     });
     assert.equal(called, false);
@@ -569,6 +637,72 @@ test('placeholder-only or missing keys report no-key without calling the network
         throw new Error('must not fetch');
       },
     });
-    assert.deepEqual(result, { ok: false, reason: 'no-key', provider: 'custom_provider:zai', label: 'Zai GLM' });
+    assert.deepEqual(result, {
+      ok: false,
+      reason: 'no-key',
+      provider: 'custom_provider:zai',
+      kind: 'plan',
+      adapter: 'zhipu',
+      label: 'Zhipu GLM',
+    });
   }, 'logLevel: info\n');
+});
+
+test('classify reads the provider from the host before anything else', () => {
+  const cases = [
+    [{ providerId: 'custom_provider:whatever', baseURL: 'https://open.bigmodel.cn/api/coding/paas/v4' }, 'zhipu'],
+    [{ providerId: 'custom_provider:whatever', baseURL: 'https://api.z.ai/api/monitor/usage/quota/limit' }, 'zhipu'],
+    [{ providerId: 'custom_provider:whatever', baseURL: 'https://api.deepseek.com/v1' }, 'deepseek'],
+    [{ providerId: 'custom_provider:whatever', baseURL: 'https://api.siliconflow.cn/v1' }, 'siliconflow'],
+    [{ providerId: 'custom_provider:whatever', baseURL: 'https://openrouter.ai/api/v1' }, 'openrouter'],
+    [{ providerId: 'custom_provider:whatever', baseURL: 'https://api.stepfun.com/v1' }, 'stepfun'],
+    [{ providerId: 'custom_provider:whatever', baseURL: 'https://api.novita.ai/v3' }, 'novita'],
+    [{ providerId: 'custom_provider:whatever', baseURL: 'https://api.moonshot.cn/anthropic' }, 'moonshot'],
+    [{ providerId: 'custom_provider:whatever', baseURL: 'https://token-plan-cn.xiaomimimo.com/v1' }, 'mimo'],
+  ];
+  for (const [input, expected] of cases) assert.equal(classify(input), expected);
+});
+
+test('classify only accepts opencode.ai when the path is the go plan', () => {
+  assert.equal(classify({ baseURL: 'https://opencode.ai/zen/go/v1/usage' }), 'opencode');
+  assert.equal(classify({ baseURL: 'https://opencode.ai/inference/go/openai/v1' }), 'opencode');
+  assert.equal(classify({ baseURL: 'https://opencode.ai/zen/v1/chat' }), '');
+});
+
+test('classify falls back to the section name and display name', () => {
+  assert.equal(classify({ providerId: 'custom_provider:zhipu-ai-coding-plan' }), 'zhipu');
+  assert.equal(classify({ name: 'Zhipu AI Coding Plan' }), 'zhipu');
+  assert.equal(classify({ providerId: 'custom_provider:opencode-go' }), 'opencode');
+  assert.equal(classify({ providerId: 'minimax' }), 'minimax');
+  assert.equal(classify({ providerId: 'custom_provider:nobody' }), '');
+});
+
+test('hostOf tolerates empty and malformed urls', () => {
+  assert.equal(hostOf(''), '');
+  assert.equal(hostOf('not a url'), '');
+  assert.equal(hostOf('https://API.Z.AI/x'), 'api.z.ai');
+});
+
+test('a CN zhipu section is now recognised without renaming anything', async () => {
+  const config = `custom_provider:
+  zhipu-ai-coding-plan:
+    name: Zhipu AI Coding Plan
+    api: anthropic-messages
+    options:
+      baseURL: https://open.bigmodel.cn/api/coding/paas/v4
+      apiKey: ${ZAI_KEY}
+`;
+  await withConfig(async (env) => {
+    const impl = stubFetch(ZAI_PAYLOAD);
+    const result = await fetchProviderQuota({
+      model: 'custom_provider:zhipu-ai-coding-plan/glm-5.4',
+      env,
+      fetchImpl: impl,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.adapter, 'zhipu');
+    assert.equal(result.kind, 'plan');
+    assert.equal(impl.calls[0].url, 'https://open.bigmodel.cn/api/monitor/usage/quota/limit');
+    assert.equal(result.windows.map((w) => w.id).join(','), '5h,week,tools');
+  }, config);
 });

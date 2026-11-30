@@ -204,6 +204,8 @@ test('provider_quota reports no-provider without a key or a network call', async
       ok: false,
       reason: 'no-provider',
       provider: 'acme',
+      kind: null,
+      adapter: '',
       label: '',
     });
   } finally {
@@ -228,7 +230,9 @@ test('provider_quota reports no-key when config.yaml holds no usable key', async
       ok: false,
       reason: 'no-key',
       provider: 'custom_provider:opencode-go',
-      label: 'OpenCode Go',
+      kind: 'plan',
+      adapter: 'opencode',
+      label: 'OpenCode',
     });
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
