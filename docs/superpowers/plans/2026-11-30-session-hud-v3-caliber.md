@@ -18,7 +18,7 @@
 - 数值口径：`tpsGen = Σoutput ÷ (Σdecode_duration_ms / 1000)`、`tpsE2E = Σoutput ÷ (Σrequest_duration_ms / 1000)`，各保留一位小数；分母为 0 或缺失时给 `null`，不给 `0`。
 - `turns` 按 `COALESCE(turn_id, msg_id)` 去重；`calls` 按 `session_id + msg_id` 去重。
 - 命中率封顶：`input > 0` 时最高 99.99。
-- 缺字段时隐藏该块，不画 `—`、不画 `0`。
+- 额度 / 余额 / 上下文缺字段时隐藏该块，不画 `—`、不画 `0`。**例外（2026-11-30 用户裁决）**：t/s 没有可用时长（`decodeMs === 0`）时状态条与详情页保留 `—`，让标签数保持稳定；命中率不适用此例外。
 - 本机是 Windows PowerShell 5.1：不支持 `&&` 与 `||`；每个脚本开头 `$ErrorActionPreference = 'Stop'`；文件读写用 UTF-8。
 - 提交信息用 `feat:` / `fix:` / `docs:` / `test:` 前缀。
 
