@@ -622,10 +622,11 @@ export const register: Register = (on) => {
         for (const slot of windows) {
           rowTwo.push(tag(`quota-${slot.id}`, windowTagLabel(slot), windowNeedsWarning(slot) ? 'warning' : undefined));
         }
-        // 网络 / 解析 / 配置读取失败时数字仍是上次的，必须显式说明它已经过期（§8）。
-        if (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io') {
-          rowTwo.push(tag('quota-stale', '额度过期'));
-        }
+      }
+      // 额度或余额只要还在显示上一次的值，取数失败就必须说明它已经过期（设计文档 §8）。
+      const showsQuota = windows.length > 0 || Boolean(balanceLabel(quotaView?.balance));
+      if (showsQuota && (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io')) {
+        rowTwo.push(tag('quota-stale', '额度过期'));
       }
       if (hud.status === 'stale') rowTwo.push(tag('stale', '过期'));
     } else if (hud.status === 'failed') {

@@ -962,3 +962,13 @@ test('the pane shows one balance line and no reset countdown', async () => {
   expect(find(site, { text: '余额 ¥42.10' })).toBeDefined();
   expect(find(site, { text: /后重置/ })).toBe(undefined);
 });
+
+test('a stale balance keeps the amount and says it is expired', async () => {
+  const site = await mount({
+    register,
+    site: 'above-prompt',
+    state: { hud: { status: 'ok', totals, quota: balanceQuota, note: '', quotaNote: 'network' } },
+  });
+  expect(find(site, { text: '余额 ¥42.10' })).toBeDefined();
+  expect(find(site, { text: '额度过期' })).toBeDefined();
+});
