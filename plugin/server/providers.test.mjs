@@ -4,7 +4,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { classify, configNameOf, detectProvider, fetchProviderQuota, hostOf } from './providers.mjs';
+import {
+  classify,
+  configNameOf,
+  detectProvider,
+  fetchProviderQuota,
+  hostOf,
+  resetEndpointMemory,
+} from './providers.mjs';
 
 const OC_KEY = 'oc_sk_test_0000000000000000';
 const ZAI_KEY = 'zai_test_000000000000000000';
@@ -724,4 +731,67 @@ test('a minimax section pointed at another vendor never sends the stored key', a
   assert.equal(result.reason, 'no-key');
   assert.equal(result.adapter, 'zhipu');
   assert.equal(impl.calls.length, 0);
+});
+
+test('a CN zhipu key is sent without the Bearer prefix', async () => {
+  const impl = stubFetch(ZAI_PAYLOAD);
+  await withConfig(async (env) => {
+    await fetchProviderQuota({ model: 'custom_provider:zhipu-ai-coding-plan/glm-5.4', env, fetchImpl: impl });
+  }, `custom_provider:
+  zhipu-ai-coding-plan:
+    options:
+      baseURL: https://open.bigmodel.cn/api/coding/paas/v4
+      apiKey: ${ZAI_KEY}
+`);
+  assert.equal(impl.calls[0].init.headers.Authorization, ZAI_KEY);
+});
+
+test('an international zhipu key keeps the Bearer prefix', async () => {
+  const impl = stubFetch(ZAI_PAYLOAD);
+  await withConfig(async (env) => {
+    await fetchProviderQuota({ model: 'custom_provider:zai/glm-5.4', env, fetchImpl: impl });
+  });
+  assert.equal(impl.calls[0].init.headers.Authorization, `Bearer ${ZAI_KEY}`);
+});
+
+test('a 401 on the preferred auth style is retried once with the other style', async () => {
+  const calls = [];
+  const impl = async (url, init) => {
+    calls.push({ url, init });
+    if (calls.length === 1) return { status: 401, ok: false, json: async () => ({}) };
+    return { status: 200, ok: true, json: async () => ZAI_PAYLOAD };
+  };
+  const result = await withConfig(async (env) =>
+    fetchProviderQuota({ model: 'custom_provider:zhipu-ai-coding-plan/glm-5.4', env, fetchImpl: impl }), `custom_provider:
+  zhipu-ai-coding-plan:
+    options:
+      baseURL: https://open.bigmodel.cn/api/coding/paas/v4
+      apiKey: ${ZAI_KEY}
+`);
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].init.headers.Authorization, ZAI_KEY);
+  assert.equal(calls[1].init.headers.Authorization, `Bearer ${ZAI_KEY}`);
+});
+
+test('the endpoint that answered is tried first on the next poll', async () => {
+  resetEndpointMemory();
+  const calls = [];
+  const impl = async (url) => {
+    calls.push(url);
+    if (url.includes('openplatform')) return { status: 404, ok: false, json: async () => ({}) };
+    return { status: 200, ok: true, json: async () => MINIMAX_PAYLOAD };
+  };
+  const settings = {
+    model: 'minimax/MiniMax-M3',
+    storedKey: MINIMAX_STORED_KEY,
+    env: { MINIMAX_DATA_DIR: join(tmpdir(), 'hud-none') },
+    fetchImpl: impl,
+  };
+  const first = await fetchProviderQuota(settings);
+  assert.equal(first.ok, true);
+  assert.equal(calls.length, 2);
+  const second = await fetchProviderQuota(settings);
+  assert.equal(second.ok, true);
+  assert.equal(calls[2], calls[1]);
 });

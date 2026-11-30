@@ -247,11 +247,29 @@ const OPENCODE_URLS = {
   inference: 'https://opencode.ai/inference/go/v1/usage',
 };
 
+const AUTH_STYLES = {
+  bearer: (key) => ({ Authorization: `Bearer ${key}`, Accept: 'application/json' }),
+  raw: (key) => ({ Authorization: key, Accept: 'application/json' }),
+};
+
+function otherStyle(style) {
+  return style === 'raw' ? 'bearer' : 'raw';
+}
+
+// 成功过的端点按 adapter + region + host 记住；进程重启即失效，不需要落盘。
+const endpointMemory = new Map();
+
+// 测试需要干净的起点：模块级状态会跨用例残留，断言端点顺序的用例先调它。
+export function resetEndpointMemory() {
+  endpointMemory.clear();
+}
+
 const PLAN_ADAPTERS = new Map([
   [
     'minimax',
     {
       label: 'MiniMax',
+      auth: () => 'bearer',
       endpoints: ({ region }) => MINIMAX_URLS[region] ?? MINIMAX_URLS.cn,
       parse: parseMinimax,
       failure: minimaxBusinessError,
@@ -261,6 +279,8 @@ const PLAN_ADAPTERS = new Map([
     'zhipu',
     {
       label: 'Zhipu GLM',
+      auth: ({ host }) => (host === 'api.z.ai' ? 'bearer' : 'raw'),
+      retryOtherAuth: true,
       endpoints: ({ host }) => [host === 'api.z.ai' ? ZHIPU_INTL_URL : ZHIPU_CN_URL],
       parse: parseZhipu,
     },
@@ -269,6 +289,7 @@ const PLAN_ADAPTERS = new Map([
     'opencode',
     {
       label: 'OpenCode',
+      auth: () => 'bearer',
       endpoints: ({ path }) =>
         path.includes('/inference/go')
           ? [OPENCODE_URLS.inference, OPENCODE_URLS.zen]
@@ -322,64 +343,73 @@ export async function fetchProviderQuota({
 
   const host = hostOf(entry.baseURL);
   const path = pathOf(entry.baseURL);
+  const preference = `${adapter}:${region}:${host}`;
+  const preferredUrl = endpointMemory.get(preference);
+  const endpoints = spec.endpoints({ region, host, path });
+  const ordered = preferredUrl
+    ? [preferredUrl, ...endpoints.filter((url) => url !== preferredUrl)]
+    : endpoints;
+  const style = spec.auth({ host });
+  const styles = spec.retryOtherAuth ? [style, otherStyle(style)] : [style];
+
   let sawUnauthorized = false;
   let sawPayload = false;
 
-  for (const url of spec.endpoints({ region, host, path })) {
-    let response;
-    try {
-      response = await doFetch(url, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
-      });
-    } catch {
-      continue;
-    }
-    if (!response || typeof response !== 'object') continue;
-    if (response.status === 401 || response.status === 403) {
-      sawUnauthorized = true;
-      continue;
-    }
-    if (!response.ok) continue;
+  for (const url of ordered) {
+    for (const candidate of styles) {
+      let response;
+      try {
+        response = await doFetch(url, { method: 'GET', headers: AUTH_STYLES[candidate](key) });
+      } catch {
+        break;
+      }
+      if (!response || typeof response !== 'object') break;
+      if (response.status === 401 || response.status === 403) {
+        sawUnauthorized = true;
+        continue;
+      }
+      if (!response.ok) break;
 
-    let payload;
-    try {
-      payload = await response.json();
-    } catch {
-      continue;
-    }
-    sawPayload = true;
+      let payload;
+      try {
+        payload = await response.json();
+      } catch {
+        break;
+      }
+      sawPayload = true;
 
-    let businessFailure = null;
-    try {
-      businessFailure = spec.failure ? spec.failure(payload) : null;
-    } catch {
-      businessFailure = 'parse';
-    }
-    if (businessFailure === 'unauthorized') {
-      sawUnauthorized = true;
-      continue;
-    }
-    if (businessFailure) continue;
+      let businessFailure = null;
+      try {
+        businessFailure = spec.failure ? spec.failure(payload) : null;
+      } catch {
+        businessFailure = 'parse';
+      }
+      if (businessFailure === 'unauthorized') {
+        sawUnauthorized = true;
+        break;
+      }
+      if (businessFailure) break;
 
-    let parsed;
-    try {
-      parsed = spec.parse(payload);
-    } catch {
-      continue;
-    }
-    if (!parsed || !Array.isArray(parsed.windows) || parsed.windows.length === 0) continue;
+      let parsed;
+      try {
+        parsed = spec.parse(payload);
+      } catch {
+        break;
+      }
+      if (!parsed || !Array.isArray(parsed.windows) || parsed.windows.length === 0) break;
 
-    return {
-      ok: true,
-      provider,
-      kind: 'plan',
-      adapter,
-      label: spec.label,
-      plan: typeof parsed.plan === 'string' ? parsed.plan : null,
-      windows: parsed.windows,
-      fetchedAtMs: now(),
-    };
+      endpointMemory.set(preference, url);
+      return {
+        ok: true,
+        provider,
+        kind: 'plan',
+        adapter,
+        label: spec.label,
+        plan: typeof parsed.plan === 'string' ? parsed.plan : null,
+        windows: parsed.windows,
+        fetchedAtMs: now(),
+      };
+    }
   }
 
   const reason = sawUnauthorized ? 'unauthorized' : sawPayload ? 'parse' : 'network';
