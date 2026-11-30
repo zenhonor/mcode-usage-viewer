@@ -150,6 +150,10 @@ cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.tes
 - 设计说明与约束：[`docs/superpowers/specs/2026-11-29-session-hud-design.md`](docs/superpowers/specs/2026-11-29-session-hud-design.md)
 - 实现计划：[`docs/superpowers/plans/2026-11-29-session-hud.md`](docs/superpowers/plans/2026-11-29-session-hud.md)
 
+## 许可证
+
+[MIT](LICENSE) © honamchen
+
 ---
 
 <sub>Built for MiniMax Code. Not affiliated with MiniMax, OpenCode, or Z.ai.</sub>
