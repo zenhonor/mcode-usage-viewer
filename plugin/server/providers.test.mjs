@@ -795,3 +795,75 @@ test('the endpoint that answered is tried first on the next poll', async () => {
   assert.equal(second.ok, true);
   assert.equal(calls[2], calls[1]);
 });
+
+const KIMI_NEW_PAYLOAD = {
+  usages: {
+    limit_5h: { used_ratio: 0.31, reset_time: 1795983855911 },
+    limit_7d: { used_ratio: 0.62, reset_time: 1796178699984 },
+    limit_month_total: { used_ratio: 12.5, reset_time: 1797174108984 },
+  },
+};
+
+const KIMI_OLD_PAYLOAD = {
+  usage: { limit: 1000, remaining: 400, resetTime: 1796178699984 },
+  limits: [{ detail: { limit: 200, remaining: 150, resetTime: 1795983855911 } }],
+};
+
+const MIMO_PAYLOAD = {
+  data: { limits: [{ window: '5h', percentage: 20, resetTime: 1795983855911 }] },
+};
+
+test('kimi parses the new ratio-based plan', async () => {
+  const result = await withConfig(async (env) => {
+    const impl = stubFetch(KIMI_NEW_PAYLOAD);
+    return fetchProviderQuota({ model: 'custom_provider:kimi-coding/kimi-k2', env, fetchImpl: impl });
+  }, `custom_provider:
+  kimi-coding:
+    options:
+      baseURL: https://api.kimi.com/coding/v1
+      apiKey: kimi_test_000000000000000000
+`);
+  assert.equal(result.adapter, 'kimi');
+  assert.deepEqual(result.windows.map((w) => [w.id, w.remainingPercent]), [['5h', 69], ['week', 38], ['month', 87]]);
+});
+
+test('kimi also parses the older limit/remaining plan', async () => {
+  const result = await withConfig(async (env) => {
+    const impl = stubFetch(KIMI_OLD_PAYLOAD);
+    return fetchProviderQuota({ model: 'custom_provider:kimi-coding/kimi-k2', env, fetchImpl: impl });
+  }, `custom_provider:
+  kimi-coding:
+    options:
+      baseURL: https://api.kimi.com/coding/v1
+      apiKey: kimi_test_000000000000000000
+`);
+  assert.deepEqual(result.windows.map((w) => [w.id, w.remainingPercent]), [['5h', 75], ['week', 40]]);
+});
+
+test('mimo hides itself when the payload shape is unknown', async () => {
+  const result = await withConfig(async (env) => {
+    const impl = stubFetch({ unexpected: true });
+    return fetchProviderQuota({ model: 'custom_provider:mimo/mimo-7b', env, fetchImpl: impl });
+  }, `custom_provider:
+  mimo:
+    options:
+      baseURL: https://token-plan-cn.xiaomimimo.com/v1
+      apiKey: tp_test_000000000000000000
+`);
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'parse');
+});
+
+test('mimo parses a percentage window when the shape matches', async () => {
+  const result = await withConfig(async (env) => {
+    const impl = stubFetch(MIMO_PAYLOAD);
+    return fetchProviderQuota({ model: 'custom_provider:mimo/mimo-7b', env, fetchImpl: impl });
+  }, `custom_provider:
+  mimo:
+    options:
+      baseURL: https://token-plan-cn.xiaomimimo.com/v1
+      apiKey: tp_test_000000000000000000
+`);
+  assert.equal(result.ok, true);
+  assert.equal(result.windows[0].remainingPercent, 80);
+});

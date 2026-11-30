@@ -79,6 +79,90 @@ function parseZhipu(payload) {
   return { windows: ordered, plan };
 }
 
+const KIMI_USAGES = [
+  ['5h', '5 小时', 'limit_5h'],
+  ['week', '7 天', 'limit_7d'],
+  ['month', '月总额', 'limit_month_total'],
+  ['code', '月编程', 'limit_month_code'],
+];
+const KIMI_ORDER = ['5h', 'week', 'month', 'code'];
+
+function ratioPercent(node) {
+  const raw =
+    finite(node?.used_ratio) ?? finite(node?.usedRatio) ?? finite(node?.percentage) ?? null;
+  if (raw === null) return null;
+  return raw <= 1 ? raw * 100 : raw;
+}
+
+function limitPercent(node) {
+  const total = finite(node?.limit);
+  const remaining = finite(node?.remaining);
+  if (total !== null && total > 0 && remaining !== null) return ((total - remaining) / total) * 100;
+  return finite(node?.percentage);
+}
+
+// 新套餐按 used_ratio 给比例，老套餐按 limit/remaining 给数量；两套都要认，认不出就整块隐藏。
+function parseKimi(payload) {
+  const windows = new Map();
+
+  const usages = payload?.usages;
+  if (usages && typeof usages === 'object') {
+    for (const [id, label, key] of KIMI_USAGES) {
+      const node = usages[key];
+      if (!node || typeof node !== 'object' || windows.has(id)) continue;
+      const used = ratioPercent(node);
+      if (used === null) continue;
+      windows.set(id, windowOf(id, label, used, finite(node.reset_time) ?? finite(node.resetTime)));
+    }
+  }
+
+  const weekly = payload?.usage;
+  if (weekly && typeof weekly === 'object' && !windows.has('week')) {
+    const used = limitPercent(weekly);
+    if (used !== null) {
+      windows.set('week', windowOf('week', '7 天', used, finite(weekly.resetTime) ?? finite(weekly.reset_time)));
+    }
+  }
+
+  const limits = Array.isArray(payload?.limits) ? payload.limits : [];
+  for (const limit of limits) {
+    const detail = limit?.detail;
+    if (!detail || typeof detail !== 'object' || windows.has('5h')) continue;
+    const used = limitPercent(detail);
+    if (used === null) continue;
+    windows.set('5h', windowOf('5h', '5 小时', used, finite(detail.resetTime) ?? finite(detail.reset_time)));
+  }
+
+  const ordered = KIMI_ORDER.map((id) => windows.get(id)).filter(Boolean);
+  return ordered.length ? { windows: ordered, plan: null } : null;
+}
+
+const MIMO_WINDOWS = [
+  ['5h', '5 小时'],
+  ['week', '周'],
+  ['month', '月'],
+];
+
+// 小米的响应形态未实测（见 spec v3-10）：只认「limits[] 里带百分比与窗口名」这一种，认不出返回 null。
+function parseMimo(payload) {
+  const data = payload?.data ?? payload;
+  const limits = Array.isArray(data?.limits) ? data.limits : [];
+  const windows = [];
+
+  for (const limit of limits) {
+    if (!limit || typeof limit !== 'object') continue;
+    const used =
+      finite(limit.percentage) ?? finite(limit.usedPercent) ?? finite(limit.used_percent) ?? null;
+    if (used === null) continue;
+    const rawId = String(limit.window ?? limit.period ?? limit.type ?? '').toLowerCase();
+    const spec = MIMO_WINDOWS.find(([id]) => rawId.includes(id)) ?? MIMO_WINDOWS[windows.length];
+    if (!spec || windows.some((window) => window.id === spec[0])) continue;
+    windows.push(windowOf(spec[0], spec[1], used, finite(limit.resetTime) ?? finite(limit.reset_time)));
+  }
+
+  return windows.length ? { windows, plan: null } : null;
+}
+
 function minimaxNode(payload) {
   const list = payload?.model_remains ?? payload?.data?.model_remains;
   if (Array.isArray(list) && list.length) {
@@ -295,6 +379,24 @@ const PLAN_ADAPTERS = new Map([
           ? [OPENCODE_URLS.inference, OPENCODE_URLS.zen]
           : [OPENCODE_URLS.zen, OPENCODE_URLS.inference],
       parse: parseOpenCodeGo,
+    },
+  ],
+  [
+    'kimi',
+    {
+      label: 'Kimi',
+      auth: () => 'bearer',
+      endpoints: () => ['https://api.kimi.com/coding/v1/usages'],
+      parse: parseKimi,
+    },
+  ],
+  [
+    'mimo',
+    {
+      label: 'Xiaomi MiMo',
+      auth: () => 'bearer',
+      endpoints: () => ['https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan'],
+      parse: parseMimo,
     },
   ],
 ]);
