@@ -1,25 +1,24 @@
-# mcode-session-hud
+﻿# mcode-usage-viewer
 
-> 给 [MiniMax Code](https://www.minimax.io) 桌面版加一条会话状态条：缓存命中率、生成速度、本会话 token 用量，以及**当前 provider 的套餐剩余额度**。
+> 给 [MiniMax Code](https://www.minimax.io) 桌面版加一条会话状态条：上下文占用、生成速度、本会话 token 用量与缓存命中率，以及**当前 provider 的套餐剩余额度**。
 
-MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显示生成速度、累计用量，也不显示你订阅的套餐还剩多少。这个插件补上这些，并且会**按当前会话实际使用的 provider** 去查它自己的额度 —— 你切到哪家，它就查哪家。
+MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显示生成速度、累计用量，也不显示你订阅的套餐还剩多少。这个插件补上这些，并且会**按当前会话实际使用的 provider** 去查它自己的额度 —— 你切到哪家，它就查哪家，切换模型后最多 10 秒自动跟上。
 
 ---
 
 ## 功能
 
-**输入框上方两行**（与内置控件并存，不替换它）：
+**输入框上方一行**（与内置控件并存，不替换它）：
 
 ```
-[缓存 97%]  [150.0 t/s]  [上下文 12%]
-[入 3.6M · 出 24.1k]  [5h 91%]  [周 80%]   详情
+[上下文 51%]  [115.2 t/s]  [入 3.6M · 出 24.1k]  [缓存 97%]  [5h 91%]  [周 80%]   详情
 ```
 
-- **缓存命中率** —— 本会话 `cacheRead / (cacheRead + 非缓存输入)`
-- **生成速度** —— `Σ输出 ÷ Σ生成时长`（`decode_duration_ms`，不含 prefill 与排队）
 - **上下文占用** —— 最近一次请求的提示词占用量 ÷ 窗口大小；≥70% 提醒、≥90% 危险
+- **生成速度** —— `Σ输出 ÷ Σ生成时长`（`decode_duration_ms`，不含 prefill 与排队）
 - **累计用量** —— 本会话输入总量（缓存 + 非缓存）与输出总量，**含派出的子代理**
-- **套餐额度** —— 当前 provider 的前两个额度窗口，剩余百分比；剩余 < 10% 升为警示态
+- **缓存命中率** —— 本会话 `cacheRead / (cacheRead + 非缓存输入)`
+- **套餐额度** —— 当前 provider 的前两个额度窗口，剩余百分比；剩余 < 10% 升为警示态；余额型 provider 显示金额
 
 **详情页**（点「详情」打开，侧栏页签）：
 
@@ -78,15 +77,15 @@ DeepSeek、SiliconFlow、OpenRouter、StepFun、Novita、Moonshot。状态条显
 ```bash
 # macOS / Linux
 mkdir -p ~/.minimax/plugins
-cp -r plugin ~/.minimax/plugins/session-hud
-rm -rf ~/.minimax/plugins/session-hud/.minimax-plugin/types
+cp -r plugin ~/.minimax/plugins/mcode-usage-viewer
+rm -rf ~/.minimax/plugins/mcode-usage-viewer/.minimax-plugin/types
 ```
 
 ```powershell
 # Windows PowerShell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.minimax\plugins" | Out-Null
-Copy-Item -Recurse -Force "plugin" "$env:USERPROFILE\.minimax\plugins\session-hud"
-Remove-Item -Recurse -Force "$env:USERPROFILE\.minimax\plugins\session-hud\.minimax-plugin\types"
+Copy-Item -Recurse -Force "plugin" "$env:USERPROFILE\.minimax\plugins\mcode-usage-viewer"
+Remove-Item -Recurse -Force "$env:USERPROFILE\.minimax\plugins\mcode-usage-viewer\.minimax-plugin\types"
 ```
 
 装好后重开一个会话即可看到状态条。
@@ -96,7 +95,7 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\.minimax\plugins\session-hud\.mini
 把本仓库的 `plugin/` 目录作为预览源加载即可，修改后无需重新安装：
 
 ```text
-extension { "action": "preview", "pluginId": "session-hud", "sourcePath": "<仓库>/plugin" }
+extension { "action": "preview", "pluginId": "mcode-usage-viewer", "sourcePath": "<仓库>/plugin" }
 ```
 
 ## 配置
@@ -111,7 +110,7 @@ extension { "action": "preview", "pluginId": "session-hud", "sourcePath": "<仓�
 
 - 本地数据库**只读**打开（`readOnly`），不加写锁、不做任何写入
 - provider 的 Key 只从 `~/.minimax/config.yaml` 读取**当前 provider 的那一把**，并且只发给该 provider 自己的额度端点；主机名是写死的常量；SiliconFlow / Moonshot 这类有国际站的，只在该家的白名单域名之间选，配置里的 `baseURL` 只用来识别，不直接作为请求地址
-- MiniMax 订阅 Key 存在 `~/.minimax/v2/plugin-data/session-hud/config.json`（属主可读），界面只显示掩码
+- MiniMax 订阅 Key 存在 `~/.minimax/v2/plugin-data/mcode-usage-viewer/config.json`（属主可读），界面只显示掩码
 - 任何 Key 都不会进入日志、错误信息、toast、界面文本或会话正文
 
 ## 已知限制
@@ -147,7 +146,7 @@ plugin/
 
 ```bash
 # 前端（宿主渲染）
-extension { "action": "test", "pluginId": "session-hud" }
+extension { "action": "test", "pluginId": "mcode-usage-viewer" }
 
 # 后端（零依赖，纯 node:test）
 cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.test.mjs config.test.mjs server.test.mjs

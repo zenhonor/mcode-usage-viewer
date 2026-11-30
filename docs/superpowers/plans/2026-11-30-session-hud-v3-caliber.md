@@ -4,6 +4,8 @@
 
 **Goal:** 把会话统计的口径改对（轮次与调用分离、decode 生成速度），把子代理用量并进会话树，把上下文占用接进状态条与详情页，并把状态条改成显式两行。
 
+> 2026-11-30 追记：本计划执行完后，用户要求状态条改回**单行**，顺序为「上下文 → 生成速度 → 入出 → 缓存 → 额度窗口 → 详情」，并以设计文档 v3-4 为准；Task 5 的代码块是当时的两行版本，保留作历史记录，不再代表现状。
+
 **Architecture:** 数据层仍是唯一的取数口 `server/stats.mjs`：一条递归 CTE 把 `session_kind='task'` 的子会话展开成会话树，一次查询取回全部 assistant 消息，在 JS 里按 `session_id` 分组（main / sub）并计算两套 tps。前端只消费结构化数字：`hooks/hud.ts` 定义形状，`hooks/format.ts` 放纯格式化与阈值，`hooks/register.tsx` 只负责把 state 画成两层 `Box`。
 
 **Tech Stack:** 零依赖 Node（`node:sqlite`、`node:test`）、TypeScript/TSX 由宿主编译（`@minimax/mcode-plugin-extension` 为虚拟模块）、宿主测试工具 `mount/find/press`。
@@ -1324,7 +1326,7 @@ git commit -m "docs: describe the v3 band, calibers and subagent totals"
 ## 验收（第一段结束时应全部成立）
 
 1. `stats.test.mjs` 覆盖：轮/调用分离、decode 与端到端双口径、两层 task 递归、fork 会话不计入、无 sessions 表退化、上下文取最新根行、缺字段为 null。
-2. 状态条固定两层 `Box`；第一行最多 3 个 Tag，第二行最多 5 个元素（入出、两个窗口、额度过期、详情按钮）。
+2. 状态条是单行（窄窗可自动换行）：`findAll(Tag)` 的 key 序列为 `ctx → tps → io → hit → quota-5h → quota-week`，最后是详情按钮。
 3. 详情页在没有子代理时不渲染「主会话与子代理」卡片，在没有上下文数据时不渲染上下文卡片。
 4. 真实会话上 `tpsGen > tpsE2E`，且 `tpsGen` 落在 100–200 的量级（本机 opencode-go + deepseek-v4.1-flash）。
 5. 数据库仍只读；`readSessionStats` 不产生任何写操作。

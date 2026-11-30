@@ -1,5 +1,5 @@
 import type { McpResult } from '@minimax/mcode-plugin-extension';
-import { expect, find, mount, press, test } from '@minimax/mcode-plugin-extension/testing';
+import { expect, find, findAll, mount, press, test } from '@minimax/mcode-plugin-extension/testing';
 
 import {
   CONTEXT_LABELS,
@@ -17,7 +17,7 @@ import {
   windowNeedsWarning,
   windowTagLabel,
 } from './format';
-import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult } from './hud';
+import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult, quotaDue } from './hud';
 import { register } from './register';
 
 const groups = {
@@ -106,19 +106,25 @@ test('idle keeps the detail button and hides every number', async () => {
   expect(find(site, { text: /缓存/ })).toBe(undefined);
 });
 
-test('ok renders the performance row and the usage row', async () => {
+test('ok renders one row in the fixed order', async () => {
   const site = await mount({
     register,
     site: 'above-prompt',
     state: { hud: { status: 'ok', totals, quota, note: '', quotaNote: '' } },
+    // 没有 fake 的话 `session.start` 的默认额度失败会追加「额度过期」，这一条就只测顺序。
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
   });
-  // 第一行：缓存 / 生成速度 / 上下文
-  expect(find(site, { key: 'hit' })).toBeDefined();
-  expect(find(site, { text: '缓存 90%' })).toBeDefined();
-  expect(find(site, { text: '18.2 t/s' })).toBeDefined();
+  // 顺序是用户指定的：上下文 → 生成速度 → 入出 → 缓存 → 额度窗口 →（详情按钮）。
+  const keys = findAll(site, { type: 'Tag' }).map((node) => (node.node as { key?: string }).key);
+  expect(keys).toEqual(['ctx', 'tps', 'io', 'hit', 'quota-5h', 'quota-week']);
   expect(find(site, { text: '上下文 12%' })).toBeDefined();
-  // 第二行：入出 / 两个窗口 / 详情
+  expect(find(site, { text: '18.2 t/s' })).toBeDefined();
   expect(find(site, { text: '入 10.0k · 出 200' })).toBeDefined();
+  expect(find(site, { text: '缓存 90%' })).toBeDefined();
   expect(find(site, { text: '5h 62%' })).toBeDefined();
   expect(find(site, { text: '周 83%' })).toBeDefined();
   expect(find(site, { label: '详情' })).toBeDefined();
@@ -201,8 +207,7 @@ test('format helpers follow the spec', () => {
   expect(hitTone(80)).toBe(undefined);
 });
 
-test('contextTone steps at 70 and 90', () => {
-  expect(contextTone(69.9)).toBe(undefined);
+test('contextTone steps at 70 and 90', () => {  expect(contextTone(69.9)).toBe(undefined);
   expect(contextTone(70)).toBe('warning');
   expect(contextTone(89.9)).toBe('warning');
   expect(contextTone(90)).toBe('danger');
@@ -313,6 +318,16 @@ test('nextQuotaDelay backs off and never backs off without a key or a provider',
   expect(nextQuotaDelay(1_800_000, { ok: false, reason: 'network' })).toBe(1_800_000);
 });
 
+test('quotaDue fires on the timer or as soon as the model changes', () => {
+  // 没到点、模型也没换：这一拍什么都不做。
+  expect(quotaDue(1_000, 5_000, false)).toBe(false);
+  // 到点：查。
+  expect(quotaDue(5_000, 5_000, false)).toBe(true);
+  expect(quotaDue(9_000, 5_000, false)).toBe(true);
+  // 模型换了：无视退避，立刻查。
+  expect(quotaDue(1_000, 5_000, true)).toBe(true);
+});
+
 test('windowNeedsWarning warns strictly below ten percent', () => {
   expect(windowNeedsWarning({ id: '5h', label: '5 小时', remainingPercent: 9, resetAtMs: 0 })).toBe(true);
   expect(windowNeedsWarning({ id: '5h', label: '5 小时', remainingPercent: 10, resetAtMs: 0 })).toBe(false);
@@ -347,7 +362,7 @@ test('pane shows session groups and the quota form when no key is set', async ()
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
       keyInput: '',
@@ -370,7 +385,7 @@ test('pane shows the masked key hint and hides the setup form when a key exists'
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: { hud: { status: 'ok', totals, quota: null, note: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
@@ -390,7 +405,7 @@ test('pane renders the stats error sentence and a retry instead of throwing', as
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: { hud: { status: 'failed', totals: null, quota: null, note: 'db-missing' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: false, reason: 'db-missing' });
@@ -408,7 +423,7 @@ test('the pane retry reloads stats after a failed read', async () => {
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: { hud: { status: 'failed', totals: null, quota: null, note: 'db-busy' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') {
@@ -432,7 +447,7 @@ test('typing a draft and saving trims it, stores the hint and refreshes the quot
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
     },
@@ -469,7 +484,7 @@ test('a rejected save keeps the drafted key and toasts a short failure', async (
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
     },
@@ -495,7 +510,7 @@ test('a foreign key is rejected with its own toast and the draft stays editable'
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
     },
@@ -523,7 +538,7 @@ test('an empty draft toasts instead of calling set_config', async () => {
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
       keyInput: '',
@@ -546,7 +561,7 @@ test('pane offers the key form again when the stored key is rejected', async () 
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     // 种下上一次成功的额度：unauthorized 只是「不能再展示」，不是「没有额度」。
     state: { hud: { status: 'ok', totals, quota, note: '' } },
     mcp: async (server, tool) => {
@@ -570,7 +585,7 @@ test('pane reopens the key form when the key was cleared outside the pane', asyn
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: { hud: { status: 'ok', totals, quota: null, note: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
@@ -703,7 +718,7 @@ test('pane draws both reset countdowns and the last-query clock', async () => {
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: { hud: { status: 'ok', totals, quota: null, note: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
@@ -756,7 +771,7 @@ test('no-provider hides the quota section in the band and the pane', async () =>
   const pane = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: { hud: { status: 'ok', totals, quota, note: '', quotaNote: '' } },
     mcp: fake,
   });
@@ -772,7 +787,7 @@ test('a zai result renders the provider, the plan and the tool window in the pan
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
     },
@@ -795,7 +810,7 @@ test('a non-minimax provider without a key shows the hint sentence and no input'
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
     },
@@ -823,7 +838,7 @@ test('a stale seeded provider cannot open the MiniMax form on another card', asy
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
       // 上一次绘制留下的 provider；最近一次结果已经换到 OpenCode。
@@ -846,7 +861,7 @@ test('a switch to MiniMax brings the key form back', async () => {
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: {
       hud: { status: 'ok', totals, quota: null, note: '' },
       // 上一次绘制还是 OpenCode；最近一次结果是 MiniMax 且没有 Key。
@@ -868,7 +883,7 @@ test('a provider switch on refresh retargets the card', async () => {
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: { hud: { status: 'ok', totals, quota: null, note: '' } },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });
@@ -906,7 +921,7 @@ test('the pane shows the model, both tps calibers and the subagent split', async
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: {
       hud: { status: 'ok', totals: paneTotals, quota: null, note: '', quotaNote: '' },
       model: 'custom_provider:opencode-go/deepseek-v4.1-flash',
@@ -935,7 +950,7 @@ test('the pane hides the subagent card when nothing was delegated', async () => 
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: { hud: { status: 'ok', totals: alone, quota: null, note: '', quotaNote: '' }, model: 'minimax/MiniMax-M3' },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...alone });
@@ -978,7 +993,7 @@ test('the pane shows one balance line and no reset countdown', async () => {
   const site = await mount({
     register,
     site: 'pane',
-    id: 'session-hud',
+    id: 'mcode-usage-viewer',
     state: { hud: { status: 'ok', totals, quota: balanceQuota, note: '', quotaNote: '' }, model: 'custom_provider:deepseek/deepseek-chat' },
     mcp: async (server, tool) => {
       if (tool === 'session_stats') return reply({ ok: true, ...totals });

@@ -28,7 +28,7 @@ test('writes and reads a provider-bound key, and never returns it through keyHin
     assert.equal(keyHint(MINIMAX_KEY), 'sk-cp-…cdef');
     assert.equal(keyHint('abcdefghij'), '…');
     assert.ok(configPath(env).startsWith(dir));
-    assert.ok(configPath(env).endsWith(join('v2', 'plugin-data', 'session-hud', 'config.json')));
+    assert.ok(configPath(env).endsWith(join('v2', 'plugin-data', 'mcode-usage-viewer', 'config.json')));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

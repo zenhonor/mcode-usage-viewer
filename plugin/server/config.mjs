@@ -9,7 +9,7 @@ import { resolveDataDir } from './stats.mjs';
 const EMPTY = { keys: { minimax: '' }, region: 'cn' };
 
 export function configPath(env = process.env) {
-  return join(resolveDataDir(env), 'v2', 'plugin-data', 'session-hud', 'config.json');
+  return join(resolveDataDir(env), 'v2', 'plugin-data', 'mcode-usage-viewer', 'config.json');
 }
 
 // v1 只写过一个扁平的 `subscriptionKey`，那时表单只服务 MiniMax。那条值现在只在这一条读路径上

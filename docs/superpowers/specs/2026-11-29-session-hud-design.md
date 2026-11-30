@@ -1,4 +1,4 @@
-# 会话状态条（session-hud）设计
+﻿# mcode-usage-viewer（会话状态条）设计
 
 日期：2026-11-29（v3 增量：2026-11-30）
 状态：待评审
@@ -147,7 +147,7 @@ ctx.clock.every(5min) ──► refreshQuota() ──► ctx.mcp.call('hud','pla
 
 **Key 永不回显、永不进日志**，只回 `hasKey` 与末四位。
 
-配置文件：`<dataDir>/v2/plugin-data/session-hud/config.json`，属主可读。放在插件数据目录而非插件安装目录，因为安装目录在升级/预览切换时会被替换。
+配置文件：`<dataDir>/v2/plugin-data/mcode-usage-viewer/config.json`，属主可读。放在插件数据目录而非插件安装目录，因为安装目录在升级/预览切换时会被替换。
 
 ## 6. UI 规格
 
@@ -178,7 +178,7 @@ ctx.clock.every(5min) ──► refreshQuota() ──► ctx.mcp.call('hud','pla
 
 `await next()` 必须是最后一个子节点，保证其他插件继续绘制。
 
-### 6.2 详情页（`pane`，id `session-hud`）
+### 6.2 详情页（`pane`，id `mcode-usage-viewer`）
 
 只在点「详情」时打开，不做常驻。骨架按官方规范：标题 → 一行描述 → 分组卡片。
 
@@ -215,7 +215,7 @@ ctx.clock.every(5min) ──► refreshQuota() ──► ctx.mcp.call('hud','pla
 
 ## 9. 安全与隐私
 
-- 订阅 Key 只写入 `<dataDir>/v2/plugin-data/session-hud/config.json`，不回显、不进日志、不进会话正文。
+- 订阅 Key 只写入 `<dataDir>/v2/plugin-data/mcode-usage-viewer/config.json`，不回显、不进日志、不进会话正文。
 - **例外（本版明确定义的唯一一处）**：详情页输入框需要一个能跨重绘存活的草稿值，因此用户正在键入的原文会短暂存在于 `ctx.state.keyInput`。该值的约束是：只由 `onInput` 写入；保存成功后立即清空；`session.start` 时无条件清空；绝不写入 `ctx.store`（那一层才可能落盘）；**除输入框自身的 `value` 之外**，绝不被渲染为任何文本或标签（界面其余部分只显示服务端返回的掩码）；绝不进入 toast 或错误文案。除以上各条之外，Key 不得出现在 `ctx.state` 的任何其他键里。
 - 只向 `api.minimaxi.com` / `api.minimax.io` 发送 `Authorization` 头。
 - 数据库一律只读快照，不写、不加写锁。
@@ -246,7 +246,7 @@ ctx.clock.every(5min) ──► refreshQuota() ──► ctx.mcp.call('hud','pla
 
 1. **`token_plan/remains` 的真实响应**：字段名、`model_remains` 结构、百分比是否已含 `weekly_boost_permille`。做法：先用一次性脚本打真实 Key，打印原始 JSON，再定解析。
 2. **`node:sqlite` 在本机之外的可移植性**：本机 Node v24.14 可用（已实测），但插件在某些环境可能用更旧的 Node。降级路径必须先定。
-3. **插件 id 与显示名**：暂定 id `session-hud`、显示名「会话状态」，可在实现时改。
+3. **插件 id 与显示名**：v1 暂定 `session-hud`；v3 起 id 改为 `mcode-usage-viewer`（与项目同名），显示名仍是「会话状态」。
 
 ---
 
@@ -345,7 +345,7 @@ v3 的主题是**把数字改对，再把面铺开**。四个决策已由用户�
 | 状态条 t/s 主指标 | 纯生成速度（`Σoutput ÷ Σdecode`），端到端吞吐只在详情页 |
 | provider 适配范围 | 套餐类（窗口 + 百分比）与余额类（金额）都做 |
 | 子代理用量 | 合计进状态条，详情页拆「主会话 / 子代理 / 合计」 |
-| 状态条布局 | 显式两行分组（性能一行，用量与额度一行） |
+| 状态条布局 | 单行，顺序：上下文 → 生成速度 → 入出 → 缓存 → 额度窗口 → 详情（2026-11-30 由两行改回单行） |
 
 这两处旧结论由 v3 显式推翻，后文以此为准：
 
@@ -493,16 +493,15 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 
 ## v3-4 状态条
 
-显式两行，不再依赖自动换行：
+单行，固定顺序（2026-11-30 用户裁决；窄窗允许自动换行到第二行）：
 
 ```
-第一行：[缓存 97%]  [150.0 t/s]  [上下文 12%]
-第二行：[入 3.6M · 出 24.1k]  [5h 91%]  [周 80%]   ⟨详情⟩
+[上下文 51%]  [115.2 t/s]  [入 3.6M · 出 24.1k]  [缓存 97%]  [5h 91%]  [周 80%]   ⟨详情⟩
 ```
 
-- 第一行是「现在有多快 / 还剩多少余量」，第二行是「一共用了多少 / 套餐还剩多少」。
+- 顺序是契约：上下文 → 生成速度 → 入出 → 缓存 → 额度窗口（余额型替换为金额）→ 详情按钮。测试按 `findAll(Tag)` 的 key 序列断言。
 - `Tag` 文案：缓存命中率取整；t/s 一位小数且带单位；上下文取整；token 用 `1.24M / 45.2k / 980`。
-- tone 规则：命中率 < 30% → warning；上下文 ≥ 70% → warning，≥ 90% → danger；额度窗口剩余 < 10% → warning；`unauthorized` → `Key 失效`（danger）；`stale` 末尾 `过期`。
+- tone 规则：命中率 < 30% → warning；上下文 ≥ 70% → warning，≥ 90% → danger；额度窗口剩余 < 10% → warning；`unauthorized` → `Key 失效`（danger）；`stale` 末尾 `过期`（同一行已有「额度过期」时不再叠）。
 - 余额型 provider 显示 `[余额 ¥12.34]` 代替窗口 Tag；`currency` 不认识时显示 `12.34 USD`。
 - 额度/余额/上下文任一无值就整块不画，不留 `—` 占位；`turns === 0` 时仍只有详情按钮。
 - 详情按钮：`icon: 'kanban'`（可用图标集里没有 gauge/chart）。
@@ -521,8 +520,8 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 
 | 场景 | 行为 |
 | --- | --- |
-| `turn.complete` | 重取 `session_stats`（会话树，含子代理） |
-| 60 s ticker | 只刷额度/余额，退避规则同 v2（5→10→20→30 分钟） |
+| `turn.complete` | 重取 `session_stats`（会话树，含子代理），并把 `ctx.session.model` 写进 state |
+| 10 s ticker | 先比 `ctx.session.model`：**变了就无视退避立刻重查额度/余额**；没变则到点才查。退避规则同 v2（5→10→20→30 分钟） |
 | 子代理运行中 | 父会话状态条不会实时跳字，要等本轮结束；这是已知限制，不为它加轮询 |
 | 任一字段缺失 | 该块隐藏，不画 `0`、不画 `—` |
 | 端点 404 / 形态变化 | 回退到备选端点；都失败标「额度过期」并保留上次值 |
@@ -538,7 +537,7 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 
 - `stats.test.mjs`：`turns` 按 `turn_id`、`calls` 按 `msg_id`；`tpsGen` 用 decode、`tpsE2E` 用 request；两层 task 子会话递归且分支会话不计入；`context` 缺失时为 `null`；`components` 求和与 `used` 一致时原样透传。
 - `providers.test.mjs`：8 个 host 的 kind 识别；段名/显示名别名兜底；智谱按 host 选鉴权形态且 401 换形态一次；端点回退后记住命中项；全 401 判 `unauthorized`；6 种余额响应各一条；OpenRouter 零余额判 `parse` 不显示负数。
-- `register.test.tsx`：两行布局各 Tag 存在；上下文 70/90 的 tone 切换；余额 Tag；子代理三行；t/s 一位小数；无 provider 时额度整块不出。
+- `register.test.tsx`：单行内 6 个 Tag 的 key 序列为 `ctx / tps / io / hit / quota-5h / quota-week`；上下文 70/90 的 tone 切换；余额 Tag；子代理三行；t/s 一位小数；无 provider 时额度整块不出；`quotaDue` 在模型变化时无视退避。
 
 ## v3-9 验收
 

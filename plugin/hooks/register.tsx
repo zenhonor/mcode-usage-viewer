@@ -16,7 +16,7 @@ import {
   windowNeedsWarning,
   windowTagLabel,
 } from './format';
-import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult } from './hud';
+import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult, quotaDue } from './hud';
 import type { HudState, Totals } from './hud';
 
 export { state } from './state';
@@ -73,6 +73,8 @@ function providerOfResult(data: any, model: string): string {
 
 let quotaDelayMs = 300_000;
 let nextQuotaAt = 0;
+// 最近一次查额度时的模型。会话中途切模型后靠它识别变化，不必等退避到点。
+let lastModel = '';
 
 const tag = (key: string, label: string, tone?: 'warning' | 'danger') =>
   tone ? Tag({ key, label, tone }) : Tag({ key, label });
@@ -136,13 +138,18 @@ export const register: Register = (on) => {
     }
 
     nextQuotaAt = ctx.clock.now() + quotaDelayMs;
+    lastModel = String(ctx.session.model ?? '');
     // `session.start` runs once per activation, so this is exactly one poller per activation,
     // bound to that activation's own `ctx`. A module-level flag cannot express that: module state
     // is process-wide, so it would starve every later conversation of its poller. A WeakSet keyed
     // by `ctx` is not available either — `ctx` must not be passed to a helper (the validator
     // rejects any `ctx` reference that is not `ctx.<domain>.<method>`), so it cannot be a key.
-    ctx.clock.every(60_000, async () => {
-      if (ctx.clock.now() < nextQuotaAt) return;
+    //
+    // 10 秒一拍只是为了「切模型后立刻跟上」：没切模型时这一拍只做一次字符串比较，不发请求；
+    // 切了模型就无视退避，马上查新 provider 的额度。
+    ctx.clock.every(10_000, async () => {
+      const model = String(ctx.session.model ?? '');
+      if (!quotaDue(ctx.clock.now(), nextQuotaAt, model !== lastModel)) return;
       try {
         const data = payloadOf(await ctx.mcp.call('hud', 'provider_quota', { model: ctx.session.model }));
         const hud = ctx.state.get('hud') as HudState;
@@ -155,6 +162,7 @@ export const register: Register = (on) => {
         await ctx.state.set('provider', providerIdOf(ctx.session.model));
         quotaDelayMs = nextQuotaDelay(quotaDelayMs, { ok: false, reason: 'network' });
       }
+      lastModel = model;
       nextQuotaAt = ctx.clock.now() + quotaDelayMs;
     });
   });
@@ -178,7 +186,7 @@ export const register: Register = (on) => {
     }
   });
 
-  on('ui.render', { site: 'pane', id: 'session-hud' }, async (ctx, e, next) => {
+  on('ui.render', { site: 'pane', id: 'mcode-usage-viewer' }, async (ctx, e, next) => {
     // 绘制只读 state：所有 MCP 调用与 state 写入都在下面 Button / Input 的回调里。
     const hud = ctx.state.get('hud') as HudState;
     const totals = hud.totals as TotalsView | null;
@@ -598,21 +606,21 @@ export const register: Register = (on) => {
 
   on('ui.render', { site: 'above-prompt' }, async (ctx, e, next) => {
     const hud = ctx.state.get('hud') as HudState;
-    const rowOne: RenderTree[] = [];
-    const rowTwo: RenderTree[] = [];
+    const row: RenderTree[] = [];
 
     if (hud.status === 'ok' || hud.status === 'stale') {
       const totals = hud.totals as TotalsView | null;
+      // 固定顺序：上下文 → 生成速度 → 入出 → 缓存 → 额度窗口 → 详情。
       if (totals && totals.calls > 0) {
-        rowOne.push(tag('hit', `缓存 ${Math.round(totals.hitRate)}%`, hitTone(totals.hitRate)));
-        rowOne.push(tag('tps', formatTps(totals.tpsGen)));
         // 没有 context 就整块不画；有值才谈阈值。
         if (totals.context) {
-          rowOne.push(tag('ctx', `上下文 ${Math.round(totals.context.percent)}%`, contextTone(totals.context.percent)));
+          row.push(tag('ctx', `上下文 ${Math.round(totals.context.percent)}%`, contextTone(totals.context.percent)));
         }
-        rowTwo.push(tag('io', `入 ${formatCount(totals.input + totals.cacheRead)} · 出 ${formatCount(totals.output)}`));
+        row.push(tag('tps', formatTps(totals.tpsGen)));
+        row.push(tag('io', `入 ${formatCount(totals.input + totals.cacheRead)} · 出 ${formatCount(totals.output)}`));
+        row.push(tag('hit', `缓存 ${Math.round(totals.hitRate)}%`, hitTone(totals.hitRate)));
       } else if (hud.status === 'stale') {
-        rowOne.push(tag('none', '—'));
+        row.push(tag('none', '—'));
       }
       // 没有 Key / 未注册 provider 时额度段整段隐藏；失败原因记在 `quotaNote`。
       const quotaNote = String(hud.quotaNote ?? '');
@@ -621,36 +629,36 @@ export const register: Register = (on) => {
       const windows = quotaWindows(quotaView, 2);
       if (quotaNote === 'unauthorized') {
         // Key 失效时上一次的百分比不能再以「当前值」示人，只留一个危险标记（§8）。
-        rowTwo.push(Tag({ key: 'quota-invalid', label: 'Key 失效', tone: 'danger' }));
+        row.push(Tag({ key: 'quota-invalid', label: 'Key 失效', tone: 'danger' }));
       } else if (quotaView?.kind === 'balance') {
         const label = balanceLabel(quotaView.balance);
-        if (label) rowTwo.push(tag('balance', label));
+        if (label) row.push(tag('balance', label));
       } else if (windows.length > 0) {
         // 只画前两个窗口；短名来自窗口 id，不用服务器 label。
         for (const slot of windows) {
-          rowTwo.push(tag(`quota-${slot.id}`, windowTagLabel(slot), windowNeedsWarning(slot) ? 'warning' : undefined));
+          row.push(tag(`quota-${slot.id}`, windowTagLabel(slot), windowNeedsWarning(slot) ? 'warning' : undefined));
         }
       }
       // 额度或余额只要还在显示上一次的值，取数失败就必须说明它已经过期（设计文档 §8）。
       const showsQuota = windows.length > 0 || Boolean(balanceLabel(quotaView?.balance));
       if (showsQuota && (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io')) {
-        rowTwo.push(tag('quota-stale', '额度过期'));
+        row.push(tag('quota-stale', '额度过期'));
       }
       // 「额度过期」已经说明取数失败，不再叠一个单独的「过期」。
       if (hud.status === 'stale' && !(showsQuota && (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io'))) {
-        rowTwo.push(tag('stale', '过期'));
+        row.push(tag('stale', '过期'));
       }
     } else if (hud.status === 'failed') {
-      rowOne.push(tag('none', '—'));
+      row.push(tag('none', '—'));
     }
 
-    rowTwo.push(
+    row.push(
       Button({
         key: 'open',
         label: '详情',
         icon: 'kanban',
         variant: 'plain',
-        onPress: () => ctx.ui.open({ id: 'session-hud', title: '会话状态', focus: true }),
+        onPress: () => ctx.ui.open({ id: 'mcode-usage-viewer', title: '会话状态', focus: true }),
       }),
     );
 
@@ -658,8 +666,7 @@ export const register: Register = (on) => {
       direction: 'column',
       gap: '1',
       children: [
-        Box({ direction: 'row', wrap: true, gap: '2', align: 'center', children: rowOne }),
-        Box({ direction: 'row', wrap: true, gap: '2', align: 'center', children: rowTwo }),
+        Box({ direction: 'row', wrap: true, gap: '2', align: 'center', children: row }),
         await next(),
       ],
     });

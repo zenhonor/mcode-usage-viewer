@@ -144,7 +144,7 @@ test('get_config starts empty and set_config stores a masked key', async () => {
 test('set_config with only a region keeps the stored key', async () => {
   const dataDir = freshConfigDir();
   const key = 'sk-cp-region-keep-00000001';
-  const configFile = join(dataDir, 'v2', 'plugin-data', 'session-hud', 'config.json');
+  const configFile = join(dataDir, 'v2', 'plugin-data', 'mcode-usage-viewer', 'config.json');
   try {
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
       { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_config', arguments: { subscriptionKey: key, region: 'cn' } } },
@@ -288,7 +288,7 @@ test('set_config reports an io failure instead of a JSON-RPC error', async () =>
   const dataDir = freshConfigDir();
   try {
     mkdirSync(join(dataDir, 'v2', 'plugin-data'), { recursive: true });
-    writeFileSync(join(dataDir, 'v2', 'plugin-data', 'session-hud'), 'not a directory');
+    writeFileSync(join(dataDir, 'v2', 'plugin-data', 'mcode-usage-viewer'), 'not a directory');
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
       { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_config', arguments: { subscriptionKey: 'sk-cp-io-failure-0000000001' } } },
     ]);
@@ -302,10 +302,10 @@ test('set_config reports an io failure instead of a JSON-RPC error', async () =>
 test('get_config and provider_quota answer an unreadable config with the io shape', async () => {
   const dataDir = freshConfigDir();
   try {
-    // A file where the session-hud directory belongs does NOT make `readConfig` throw:
+    // A file where the mcode-usage-viewer directory belongs does NOT make `readConfig` throw:
     // `existsSync(config.json)` just returns false. A directory at the config path does:
     // `existsSync` is true and `readFileSync` fails with EISDIR (not a SyntaxError).
-    mkdirSync(join(dataDir, 'v2', 'plugin-data', 'session-hud', 'config.json'), { recursive: true });
+    mkdirSync(join(dataDir, 'v2', 'plugin-data', 'mcode-usage-viewer', 'config.json'), { recursive: true });
     const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
       { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_config', arguments: {} } },
       { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'provider_quota', arguments: { model: 'custom_provider:opencode-go/x' } } },

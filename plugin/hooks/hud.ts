@@ -85,3 +85,9 @@ export function nextQuotaDelay(delayMs: number, data: any): number {
   if (data?.reason === 'no-key' || data?.reason === 'no-provider') return delayMs;
   return Math.min(delayMs * 2, 1_800_000);
 }
+
+// 额度轮询到点没到点。模型换了就不等退避：切到另一家后旧 provider 的数字已经无效，
+// 继续压着反而是错的。没换模型时只做一次字符串比较，不发请求。
+export function quotaDue(nowMs: number, nextAtMs: number, modelChanged: boolean): boolean {
+  return modelChanged || nowMs >= nextAtMs;
+}

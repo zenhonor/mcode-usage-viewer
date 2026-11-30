@@ -200,7 +200,7 @@ function typed(code, cause) {
 }
 
 function readFromSnapshot(DatabaseSync, sessionId, dbPath) {
-  const dir = mkdtempSync(join(tmpdir(), 'session-hud-'));
+  const dir = mkdtempSync(join(tmpdir(), 'mcode-usage-viewer-'));
   let db;
   try {
     const snap = join(dir, 'snap.sqlite');
