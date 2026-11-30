@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { validateUpdateManifest, validateVersionInfo } from '../plugin/server/version.mjs';
+
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(SCRIPT_DIR, '..');
 
@@ -46,6 +48,7 @@ export function collectFiles(pluginRoot) {
 }
 
 export function buildAssets({ pluginRoot, version, notes, publishedAt }) {
+  const trimmedNotes = String(notes).slice(0, 4000);
   const files = collectFiles(pluginRoot).map((path) => {
     const buffer = readFileSync(join(pluginRoot, path));
     return {
@@ -56,7 +59,7 @@ export function buildAssets({ pluginRoot, version, notes, publishedAt }) {
     };
   });
   return {
-    versionInfo: { schemaVersion: 1, version, publishedAt, notes: String(notes).slice(0, 4000) },
+    versionInfo: { schemaVersion: 1, version, publishedAt, notes: trimmedNotes },
     updateManifest: { schemaVersion: 1, version, files },
   };
 }
@@ -85,12 +88,18 @@ export function main() {
     console.error('manifest is missing .minimax-plugin/plugin.json');
     process.exit(1);
   }
+  const infoCheck = validateVersionInfo(versionInfo);
+  const manifestCheck = validateUpdateManifest(updateManifest, version);
+  if (!infoCheck.ok || !manifestCheck.ok) {
+    console.error(`release assets failed validation: ${infoCheck.ok ? '' : infoCheck.reason} ${manifestCheck.ok ? '' : manifestCheck.reason}`.trim());
+    process.exit(1);
+  }
   const dist = join(REPO_ROOT, 'dist');
   rmSync(dist, { recursive: true, force: true });
   mkdirSync(dist, { recursive: true });
   writeFileSync(join(dist, 'version.json'), JSON.stringify(versionInfo, null, 2));
   writeFileSync(join(dist, 'update.json'), JSON.stringify(updateManifest));
-  writeFileSync(join(dist, 'release-notes.md'), `${notes}\n`);
+  writeFileSync(join(dist, 'release-notes.md'), `${versionInfo.notes}\n`);
   console.log(`built v${version}: ${updateManifest.files.length} files, ${updateManifest.files.reduce((sum, file) => sum + file.size, 0)} bytes`);
 }
 
