@@ -180,3 +180,43 @@ test('readSessionStats does not disguise a schema fault as an empty subagent gro
   );
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('aggregate takes context from the newest root row only', () => {
+  const rows = [
+    {
+      session_id: 's1', msg_id: 'a', turn_id: 't1', inp: 1, outp: 1, cr: 0, req: 1000, dec: 1000, ts: 1,
+      ctx_used: 100, ctx_win: 1000, ctx_json: JSON.stringify({ total_count_source: 'LOCAL_ESTIMATE', components: [] }),
+    },
+    {
+      session_id: 's1', msg_id: 'b', turn_id: 't1', inp: 1, outp: 1, cr: 0, req: 1000, dec: 1000, ts: 2,
+      ctx_used: 116129, ctx_win: 1000000,
+      ctx_json: JSON.stringify({
+        total_count_source: 'PROVIDER_USAGE_ANCHORED',
+        components: [
+          { kind: 'SYSTEM_PROMPT', tokens: 4201 },
+          { kind: 'TOOLS', tokens: 14130 },
+        ],
+      }),
+    },
+    {
+      session_id: 'kid', msg_id: 'k1', turn_id: 'k1', inp: 1, outp: 1, cr: 0, req: 1000, dec: 1000, ts: 3,
+      ctx_used: 500, ctx_win: 500, ctx_json: JSON.stringify({ components: [] }),
+    },
+  ];
+  const t = aggregate(rows, 's1');
+  assert.equal(t.context.used, 116129);
+  assert.equal(t.context.window, 1000000);
+  assert.equal(t.context.percent, 11.6);
+  assert.equal(t.context.totalSource, 'PROVIDER_USAGE_ANCHORED');
+  assert.deepEqual(t.context.components, [
+    { kind: 'SYSTEM_PROMPT', tokens: 4201 },
+    { kind: 'TOOLS', tokens: 14130 },
+  ]);
+});
+
+test('aggregate reports a null context when the field is missing', () => {
+  const t = aggregate([
+    { session_id: 's1', msg_id: 'a', turn_id: 't1', inp: 1, outp: 1, cr: 0, req: 1000, dec: 1000, ts: 1 },
+  ], 's1');
+  assert.equal(t.context, null);
+});

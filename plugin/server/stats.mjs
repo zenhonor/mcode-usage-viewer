@@ -11,6 +11,9 @@ SELECT m.session_id AS session_id,
        json_extract(m.data_json,'$.usage.cache_read')           AS cr,
        json_extract(m.data_json,'$.usage.request_duration_ms')  AS req,
        json_extract(m.data_json,'$.usage.decode_duration_ms')   AS dec,
+       json_extract(m.data_json,'$.context_usage.used_tokens')           AS ctx_used,
+       json_extract(m.data_json,'$.context_usage.context_window_tokens') AS ctx_win,
+       json_extract(m.data_json,'$.context_usage')                       AS ctx_json,
        m.created_at_ms AS ts
 FROM local_runtime_message_rows m
 WHERE m.session_id = ?
@@ -34,6 +37,9 @@ SELECT m.session_id AS session_id,
        json_extract(m.data_json,'$.usage.cache_read')           AS cr,
        json_extract(m.data_json,'$.usage.request_duration_ms')  AS req,
        json_extract(m.data_json,'$.usage.decode_duration_ms')   AS dec,
+       json_extract(m.data_json,'$.context_usage.used_tokens')           AS ctx_used,
+       json_extract(m.data_json,'$.context_usage.context_window_tokens') AS ctx_win,
+       json_extract(m.data_json,'$.context_usage')                       AS ctx_json,
        m.created_at_ms AS ts
 FROM local_runtime_message_rows m
 WHERE m.session_id IN (SELECT id FROM tree)
@@ -98,6 +104,33 @@ function totalsOf(turns) {
   };
 }
 
+const CTX_TOKEN_KINDS = new Set(['SYSTEM_PROMPT', 'MEMORY', 'TOOLS', 'SKILLS', 'MESSAGES', 'OTHER']);
+
+function contextOf(row) {
+  if (!row) return null;
+  const used = num(row.ctx_used);
+  const window = num(row.ctx_win);
+  if (!used || !window) return null;
+  let parsed = null;
+  try {
+    parsed = row.ctx_json ? JSON.parse(row.ctx_json) : null;
+  } catch {
+    parsed = null;
+  }
+  const components = Array.isArray(parsed?.components)
+    ? parsed.components
+        .filter((part) => part && CTX_TOKEN_KINDS.has(part.kind) && Number.isFinite(part.tokens))
+        .map((part) => ({ kind: part.kind, tokens: num(part.tokens) }))
+    : [];
+  return {
+    used,
+    window,
+    percent: round1((used / window) * 100),
+    totalSource: typeof parsed?.total_count_source === 'string' ? parsed.total_count_source : '',
+    components,
+  };
+}
+
 export function aggregate(rows, rootId = '') {
   const byMsg = new Map();
   for (const row of rows) byMsg.set(`${row.session_id}|${row.msg_id}`, row);
@@ -141,6 +174,14 @@ export function aggregate(rows, rootId = '') {
   return {
     turns: new Set(turns.map((t) => t.turnId ?? t.msgId)).size,
     ...all,
+    context: contextOf(
+      turns
+        .filter((t) => t.sessionId === rootId || !rootId)
+        .map((t) => byMsg.get(`${t.sessionId}|${t.msgId}`))
+        .filter(Boolean)
+        .sort((a, b) => num(a.ts) - num(b.ts))
+        .pop(),
+    ),
     groups: {
       main: totalsOf(main),
       sub: totalsOf(sub),
