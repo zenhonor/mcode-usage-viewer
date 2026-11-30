@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { aggregate, readSessionStats } from './stats.mjs';
+import { aggregate, pctHitRate, readSessionStats } from './stats.mjs';
 
 test('aggregate separates turns from calls and dedupes by session + msg', () => {
   const rows = [
@@ -61,6 +61,12 @@ test('aggregate keeps the per-call tps on the decode duration', () => {
     { session_id: 's1', msg_id: 'a', turn_id: 't1', inp: 1, outp: 100, cr: 0, req: 10000, dec: 500, ts: 1 },
   ], 's1');
   assert.equal(t.lastCall.tps, 200);
+});
+
+test('pctHitRate caps at 99.99 and never divides by zero', () => {
+  assert.equal(pctHitRate(0, 0), 0);
+  assert.equal(pctHitRate(9000, 1000), 90);
+  assert.equal(pctHitRate(100000, 1), 99.99);
 });
 
 test('readSessionStats reads a real database file', async () => {

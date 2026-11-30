@@ -77,7 +77,10 @@ test('answers initialize, lists tools and returns session stats', async () => {
     assert.equal(payload.input, 100);
     assert.equal(payload.cacheRead, 900);
     assert.equal(payload.hitRate, 90);
-    assert.equal(payload.tps, 10);
+    assert.equal(payload.calls, 1);
+    assert.equal(payload.tpsGen, null);
+    assert.equal(payload.tpsE2E, 10);
+    assert.equal(payload.groups.main.calls, 1);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
