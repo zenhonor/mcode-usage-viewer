@@ -4,14 +4,40 @@
 // and because the gate drives nothing but `ui.render`: these paths are covered by direct tests.
 // Nothing here may touch the hook context; these helpers only see plain values.
 
-export type Totals = {
-  turns: number;
+// 上下文占用：服务器只取主会话最后一条带 `context_usage` 的调用。
+export type ContextUsage = {
+  used: number;
+  window: number;
+  percent: number;
+  totalSource: string;
+  components: readonly { kind: string; tokens: number }[];
+};
+
+// 主会话 / 子代理各自的合计；口径与 `Totals` 相同，只是没有 `turns` 与 `context`。
+export type GroupTotals = {
+  calls: number;
   input: number;
   cacheRead: number;
   output: number;
   hitRate: number;
-  tps: number | null;
-  durationMs: number;
+  tpsGen: number | null;
+  tpsE2E: number | null;
+  decodeMs: number;
+};
+
+export type Totals = {
+  turns: number;
+  calls: number;
+  input: number;
+  cacheRead: number;
+  output: number;
+  hitRate: number;
+  tpsGen: number | null;
+  tpsE2E: number | null;
+  decodeMs: number;
+  requestMs: number;
+  context: ContextUsage | null;
+  groups?: { main: GroupTotals; sub: GroupTotals };
 };
 
 export type HudState = {

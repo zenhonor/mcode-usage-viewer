@@ -93,3 +93,29 @@ export function formatClock(ms: number | null): string {
   const at = new Date(ms);
   return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
 }
+
+// 上下文占用阈值：>=90% 危险，>=70% 提醒。null 表示没有数据，不该染色。
+export function contextTone(percent: number | null): 'warning' | 'danger' | undefined {
+  if (percent === null || !Number.isFinite(percent)) return undefined;
+  if (percent >= 90) return 'danger';
+  if (percent >= 70) return 'warning';
+  return undefined;
+}
+
+export function formatTime(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return '';
+  const at = new Date(ms);
+  return [at.getHours(), at.getMinutes(), at.getSeconds()]
+    .map((n) => String(n).padStart(2, '0'))
+    .join(':');
+}
+
+// 服务端只送这六种 kind；未知 kind 不该出现在界面上。
+export const CONTEXT_LABELS: Record<string, string> = {
+  SYSTEM_PROMPT: '系统提示',
+  MEMORY: '记忆',
+  TOOLS: '工具',
+  SKILLS: '技能',
+  MESSAGES: '消息',
+  OTHER: '其他',
+};

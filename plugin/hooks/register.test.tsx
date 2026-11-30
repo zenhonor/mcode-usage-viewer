@@ -2,9 +2,12 @@ import type { McpResult } from '@minimax/mcode-plugin-extension';
 import { expect, find, mount, press, test } from '@minimax/mcode-plugin-extension/testing';
 
 import {
+  CONTEXT_LABELS,
+  contextTone,
   formatClock,
   formatCount,
   formatResetCountdown,
+  formatTime,
   formatTps,
   hitTone,
   quotaHeading,
@@ -15,15 +18,38 @@ import {
 import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult } from './hud';
 import { register } from './register';
 
+const groups = {
+  main: { calls: 38, input: 900, cacheRead: 8500, output: 180, hitRate: 90.4, tpsGen: 19.1, tpsE2E: 11.2, decodeMs: 9400 },
+  sub: { calls: 10, input: 100, cacheRead: 500, output: 20, hitRate: 83.3, tpsGen: 4.4, tpsE2E: 2.9, decodeMs: 4500 },
+};
+
 const totals = {
   turns: 3,
+  calls: 48,
   input: 1000,
   cacheRead: 9000,
   output: 200,
   hitRate: 90,
-  tps: 18.2,
-  durationMs: 11000,
-  lastTurn: null,
+  tpsGen: 18.2,
+  tpsE2E: 9.1,
+  decodeMs: 11000,
+  requestMs: 22000,
+  context: {
+    used: 116129,
+    window: 1000000,
+    percent: 11.6,
+    totalSource: 'PROVIDER_USAGE_ANCHORED',
+    components: [
+      { kind: 'SYSTEM_PROMPT', tokens: 4201 },
+      { kind: 'MEMORY', tokens: 0 },
+      { kind: 'TOOLS', tokens: 14130 },
+      { kind: 'SKILLS', tokens: 4092 },
+      { kind: 'MESSAGES', tokens: 2799 },
+      { kind: 'OTHER', tokens: 0 },
+    ],
+  },
+  groups,
+  lastCall: null,
   recent: [],
 };
 
@@ -144,6 +170,26 @@ test('format helpers follow the spec', () => {
   expect(formatTps(18.24)).toBe('18.2 t/s');
   expect(hitTone(20)).toBe('warning');
   expect(hitTone(80)).toBe(undefined);
+});
+
+test('contextTone steps at 70 and 90', () => {
+  expect(contextTone(69.9)).toBe(undefined);
+  expect(contextTone(70)).toBe('warning');
+  expect(contextTone(89.9)).toBe('warning');
+  expect(contextTone(90)).toBe('danger');
+  expect(contextTone(null)).toBe(undefined);
+});
+
+test('formatTime renders HH:MM:SS and stays empty without a value', () => {
+  expect(formatTime(null)).toBe('');
+  const at = new Date(2026, 10, 30, 9, 5, 7).getTime();
+  expect(formatTime(at)).toBe('09:05:07');
+});
+
+test('CONTEXT_LABELS covers the six kinds the server can send', () => {
+  expect(Object.keys(CONTEXT_LABELS).sort()).toEqual(
+    ['MEMORY', 'MESSAGES', 'OTHER', 'SKILLS', 'SYSTEM_PROMPT', 'TOOLS'],
+  );
 });
 
 test('hudAfterStats marks an empty turn set idle', () => {

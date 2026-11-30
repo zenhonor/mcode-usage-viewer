@@ -194,7 +194,7 @@ export const register: Register = (on) => {
           key: 'usage-rate',
           size: 'base',
           tone: 'secondary',
-          children: `缓存命中 ${Math.round(totals.hitRate)}% · ${formatTps(totals.tps)} · 累计 ${Math.round(totals.durationMs / 1000)}s`,
+          children: `缓存命中 ${Math.round(totals.hitRate)}% · ${formatTps(totals.tpsGen)} · 累计 ${Math.round(totals.decodeMs / 1000)}s`,
         }),
       );
       if (hud.status === 'stale' && hud.note) {
@@ -504,7 +504,7 @@ export const register: Register = (on) => {
       const totals = hud.totals;
       if (totals && totals.turns > 0) {
         row.push(tag('hit', `缓存 ${Math.round(totals.hitRate)}%`, hitTone(totals.hitRate) === 'warning'));
-        row.push(tag('tps', formatTps(totals.tps)));
+        row.push(tag('tps', formatTps(totals.tpsGen)));
         row.push(tag('io', `入 ${formatCount(totals.input + totals.cacheRead)} · 出 ${formatCount(totals.output)}`));
       } else if (hud.status === 'stale') {
         row.push(tag('none', '—'));
