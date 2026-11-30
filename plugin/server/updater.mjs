@@ -246,6 +246,153 @@ export async function readCappedText(response, maxBytes) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+export async function installUpdate({
+  root,
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  now = Date.now(),
+  writeFiles = writePackageFiles,
+} = {}) {
+  if (!isInstalledPackage(root, env)) return { ok: false, reason: 'dev-mode' };
+  const lock = acquireLock(env, now);
+  if (!lock.ok) return { ok: false, reason: lock.reason };
+
+  try {
+    const currentVersion = readCurrentVersion(root);
+    if (!currentVersion) return { ok: false, reason: 'io' };
+
+    const checked = await checkForUpdate({ root, env, fetchImpl, now, force: false });
+    if (!checked.ok) return { ok: false, reason: checked.reason };
+    if (!checked.available) return { ok: false, reason: 'already-current' };
+
+    let response;
+    try {
+      response = await fetchImpl(updateUrl(checked.latestVersion), {
+        headers: { 'User-Agent': USER_AGENT },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(20000),
+      });
+    } catch (error) {
+      return { ok: false, reason: error?.name === 'TimeoutError' ? 'timeout' : 'network' };
+    }
+    if (response.status === 404) return { ok: false, reason: 'no-release' };
+    if (!response.ok) return { ok: false, reason: 'network' };
+
+    let raw;
+    try {
+      raw = JSON.parse(await readCappedText(response, MANIFEST_MAX_BYTES));
+    } catch {
+      return { ok: false, reason: 'verify' };
+    }
+    const manifest = validateUpdateManifest(raw, checked.latestVersion);
+    if (!manifest.ok) return { ok: false, reason: manifest.reason };
+    if (compareVersions(manifest.version, currentVersion) <= 0) return { ok: false, reason: 'already-current' };
+
+    const backup = createBackup({ root, env, version: currentVersion, now });
+    if (!backup.ok) return { ok: false, reason: 'io' };
+
+    try {
+      writeFiles({ root, files: manifest.files });
+    } catch {
+      const restored = restoreFromBackup({ root, env });
+      return { ok: false, reason: 'io', restored };
+    }
+
+    return {
+      ok: true,
+      currentVersion,
+      installedVersion: manifest.version,
+      backupVersion: currentVersion,
+      restartRequired: true,
+    };
+  } finally {
+    lock.release();
+  }
+}
+
+export function rollbackUpdate({ root, env = process.env, now = Date.now() } = {}) {
+  if (!isInstalledPackage(root, env)) return { ok: false, reason: 'dev-mode' };
+  const lock = acquireLock(env, now);
+  if (!lock.ok) return { ok: false, reason: lock.reason };
+  try {
+    const currentVersion = readCurrentVersion(root);
+    const meta = readBackup(env);
+    if (!meta) return { ok: false, reason: 'no-backup' };
+    if (meta.version === currentVersion) return { ok: false, reason: 'no-op' };
+    if (!restoreFromBackup({ root, env })) return { ok: false, reason: 'io' };
+    return { ok: true, restoredVersion: meta.version, backupVersion: meta.version };
+  } finally {
+    lock.release();
+  }
+}
+
+export function orderFilesForWrite(files) {
+  return [...files].sort((a, b) => {
+    const aVersion = a.path === '.minimax-plugin/plugin.json';
+    const bVersion = b.path === '.minimax-plugin/plugin.json';
+    if (aVersion === bVersion) return 0;
+    return aVersion ? 1 : -1;
+  });
+}
+
+export function writePackageFiles({ root, files }) {
+  const keep = new Set(files.map((file) => file.path));
+  for (const file of orderFilesForWrite(files)) {
+    const target = resolve(root, file.path);
+    if (!isInside(root, target)) throw new Error('path escaped package');
+    writeFileAtomic(target, file.buffer);
+  }
+  for (const relative of walkFiles(root)) {
+    if (keep.has(relative)) continue;
+    if (relative === '.minimax-plugin/types' || relative.startsWith('.minimax-plugin/types/')) continue;
+    if (relative === '.minimax-plugin/install.json') continue;
+    if (relative.includes('.tmp-')) {
+      try { unlinkSync(join(root, relative)); } catch { /* best effort */ }
+      continue;
+    }
+    unlinkSync(join(root, relative));
+  }
+}
+
+export function restoreFromBackup({ root, env = process.env }) {
+  const meta = readBackup(env);
+  if (!meta || !Array.isArray(meta.files)) return false;
+  const base = backupDir(env);
+  const ordered = [...meta.files].sort((a, b) => {
+    const aVersion = a === '.minimax-plugin/plugin.json';
+    const bVersion = b === '.minimax-plugin/plugin.json';
+    if (aVersion === bVersion) return 0;
+    return aVersion ? 1 : -1;
+  });
+  try {
+    for (const relative of ordered) {
+      const safe = safeRelativePath(relative);
+      if (!safe) return false;
+      const from = join(base, 'files', safe);
+      const to = resolve(root, safe);
+      if (!isInside(root, to)) return false;
+      mkdirSync(dirname(to), { recursive: true });
+      const tmp = join(dirname(to), `.${basename(to)}.tmp-${process.pid}`);
+      copyFileSync(from, tmp);
+      replaceFile(tmp, to);
+    }
+    const keep = new Set(meta.files);
+    for (const relative of walkFiles(root)) {
+      if (keep.has(relative)) continue;
+      if (relative === '.minimax-plugin/types' || relative.startsWith('.minimax-plugin/types/')) continue;
+      if (relative === '.minimax-plugin/install.json') continue;
+      if (relative.includes('.tmp-')) {
+        try { unlinkSync(join(root, relative)); } catch { /* best effort */ }
+        continue;
+      }
+      unlinkSync(join(root, relative));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function writeSyncFile(path, buffer) {
   const fd = openSync(path, 'w', 0o644);
   try {
@@ -269,5 +416,106 @@ function replaceFile(tmp, target) {
       if (!['EPERM', 'EBUSY', 'EACCES'].includes(error?.code) || attempt === 3) throw error;
       Atomics.wait(sleeper, 0, 0, 50);
     }
+  }
+}
+
+function createBackup({ root, env, version, now }) {
+  const target = backupDir(env);
+  const staging = `${target}.new`;
+  try {
+    rmSync(staging, { recursive: true, force: true });
+    mkdirSync(staging, { recursive: true });
+    const files = [];
+    for (const relative of walkFiles(root)) {
+      if (relative === '.minimax-plugin/types' || relative.startsWith('.minimax-plugin/types/')) continue;
+      if (relative.includes('.tmp-')) continue;
+      const to = join(staging, 'files', relative);
+      mkdirSync(dirname(to), { recursive: true });
+      copyFileSync(join(root, relative), to);
+      files.push(relative);
+    }
+    writeJsonAtomic(join(staging, 'meta.json'), { schemaVersion: 1, version, at: now, files });
+    rmSync(target, { recursive: true, force: true });
+    renameSync(staging, target);
+    return { ok: true };
+  } catch {
+    rmSync(staging, { recursive: true, force: true });
+    return { ok: false };
+  }
+}
+
+function acquireLock(env, now) {
+  const path = lockPath(env);
+  mkdirSync(dirname(path), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(path, 'wx', 0o600);
+      try {
+        writeSync(fd, JSON.stringify({ pid: process.pid, at: now }));
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      return { ok: true, release: () => { try { unlinkSync(path); } catch { /* already gone */ } } };
+    } catch (error) {
+      if (error?.code !== 'EEXIST') return { ok: false, reason: 'io', release: () => {} };
+      const lock = readJson(path, null);
+      let age = 0;
+      try {
+        age = now - statSync(path).mtimeMs;
+      } catch {
+        age = 0;
+      }
+      // A readable lock uses its own timestamp; an unreadable one (crashed mid-write)
+      // blocks for a minute instead of being unlinked under a live writer's feet.
+      const stale = Number.isFinite(lock?.at)
+        ? now - lock.at > LOCK_STALE_MS || !isPidAlive(lock.pid)
+        : age > 60_000;
+      if (stale) {
+        try { unlinkSync(path); } catch { /* another process won the race */ }
+        continue;
+      }
+      return { ok: false, reason: 'busy', release: () => {} };
+    }
+  }
+  return { ok: false, reason: 'busy', release: () => {} };
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === 'EPERM';
+  }
+}
+
+function walkFiles(root, prefix = '') {
+  const out = [];
+  for (const item of readdirSync(join(root, prefix), { withFileTypes: true })) {
+    const relative = prefix ? `${prefix}/${item.name}` : item.name;
+    if (item.isDirectory()) out.push(...walkFiles(root, relative));
+    else if (item.isFile()) out.push(relative);
+  }
+  return out.sort();
+}
+
+function isInside(root, target) {
+  const base = resolve(root);
+  const normalizedBase = process.platform === 'win32' ? base.toLowerCase() : base;
+  const normalizedTarget = process.platform === 'win32' ? target.toLowerCase() : target;
+  return normalizedTarget === normalizedBase || normalizedTarget.startsWith(normalizedBase + sep);
+}
+
+function writeFileAtomic(target, buffer) {
+  mkdirSync(dirname(target), { recursive: true });
+  const tmp = join(dirname(target), `.${basename(target)}.tmp-${process.pid}`);
+  try {
+    writeSyncFile(tmp, buffer);
+    replaceFile(tmp, target);
+  } catch (error) {
+    try { unlinkSync(tmp); } catch { /* best effort */ }
+    throw error;
   }
 }
