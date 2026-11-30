@@ -1,4 +1,13 @@
+# plugin build artifacts
 plugin/.minimax-plugin/types/
 node_modules/
 *.log
+
+# internal notes and working files (not part of the published repo)
 .superpowers/
+docs/
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+desktop.ini

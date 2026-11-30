@@ -1,0 +1,2 @@
+# keep shell scripts LF so the shebang keeps working on every checkout
+*.sh text eol=lf

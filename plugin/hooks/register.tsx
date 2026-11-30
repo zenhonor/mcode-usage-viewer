@@ -639,7 +639,7 @@ export const register: Register = (on) => {
           row.push(tag(`quota-${slot.id}`, windowTagLabel(slot), windowNeedsWarning(slot) ? 'warning' : undefined));
         }
       }
-      // 额度或余额只要还在显示上一次的值，取数失败就必须说明它已经过期（设计文档 §8）。
+      // 额度或余额只要还在显示上一次的值，取数失败就必须说明它已经过期。
       const showsQuota = windows.length > 0 || Boolean(balanceLabel(quotaView?.balance));
       if (showsQuota && (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io')) {
         row.push(tag('quota-stale', '额度过期'));

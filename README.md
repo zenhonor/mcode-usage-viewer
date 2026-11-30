@@ -1,4 +1,16 @@
-﻿# mcode-usage-viewer
+# mcode-usage-viewer
+
+**中文** ｜ [English](README.en.md)
+
+[![GitHub release](https://img.shields.io/github/v/release/zenhonor/mcode-usage-viewer?style=flat-square&label=release)](https://github.com/zenhonor/mcode-usage-viewer/releases)
+[![GitHub downloads](https://img.shields.io/github/downloads/zenhonor/mcode-usage-viewer/total?style=flat-square&label=downloads)](https://github.com/zenhonor/mcode-usage-viewer/releases)
+[![GitHub stars](https://img.shields.io/github/stars/zenhonor/mcode-usage-viewer?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer/stargazers)
+[![GitHub Discussions](https://img.shields.io/github/discussions/zenhonor/mcode-usage-viewer?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer/discussions)
+[![Platform](https://img.shields.io/badge/platform-MiniMax%20Code%20desktop-6f42c1?style=flat-square)](https://www.minimax.io)
+[![Plugin size](https://img.shields.io/badge/plugin%20size-~200%20KB-blue?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer/tree/main/plugin)
+[![Node](https://img.shields.io/badge/node-%E2%89%A5%2022.5-339933?style=flat-square)](https://nodejs.org/)
+![Runtime](https://img.shields.io/badge/runtime-local%20sessions-lightgrey?style=flat-square)
+[![License](https://img.shields.io/github/license/zenhonor/mcode-usage-viewer?style=flat-square)](LICENSE)
 
 > 给 [MiniMax Code](https://www.minimax.io) 桌面版加一条会话状态条：上下文占用、生成速度、本会话 token 用量与缓存命中率，以及**当前 provider 的套餐剩余额度**。
 
@@ -6,11 +18,24 @@ MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显�
 
 ---
 
+## 目录
+
+- [功能](#功能)
+- [支持哪些 provider 的额度](#支持哪些-provider-的额度)
+- [状态与降级](#状态与降级)
+- [环境要求](#环境要求)
+- [安装](#安装)
+- [配置](#配置)
+- [隐私与数据](#隐私与数据)
+- [已知限制](#已知限制)
+- [开发](#开发)
+- [许可证](#许可证)
+
 ## 功能
 
 **输入框上方一行**（与内置控件并存，不替换它）：
 
-```
+```text
 [上下文 51%]  [TPS 115.2 t/s]  [输入 3.6M · 输出 24.1k]  [缓存 97%]  [5h 91%]  [周 80%]  ⟳  ⓘ
 ```
 
@@ -48,7 +73,7 @@ MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显�
 
 DeepSeek、SiliconFlow、OpenRouter、StepFun、Novita、Moonshot。状态条显示「余额 ¥/＄金额」，详情页给出币种与查询时间。
 
-**明确不做**：Claude / Codex / Gemini 的订阅额度（只能 OAuth 登录态）、智谱团队版（要组织与项目头）、api.zhipuai.cn（智谱另一个套餐域，端点与鉴权未验证，不做）、火山方舟（AK/SK 签名）、ZenMux（要用户自填 base_url，与「主机名写死」冲突）。未登记的 provider 不会显示额度段，也不会报错。
+未登记的 provider 不会显示额度段，也不会报错 —— 其余功能（上下文、速度、用量、命中率）照常工作。
 
 ## 状态与降级
 
@@ -67,31 +92,99 @@ DeepSeek、SiliconFlow、OpenRouter、StepFun、Novita、Moonshot。状态条显
 
 - **MiniMax Code 桌面版**
 - **Node.js ≥ 22.5**（插件自带的取数服务用 `node:sqlite` 读本地数据库）
+- **git**（仅一键安装脚本与手动 clone 需要；也可以直接下载仓库压缩包）
 - 只在**本地会话**生效。Mini Chat、Home、Web、**SSH**、Remote Control 会话不会渲染任何插件界面 —— 这是平台限制，不是配置问题。
+- 无第三方依赖：不需要 `npm install`，不需要构建步骤。
 
 ## 安装
 
-插件包在本仓库的 `plugin/` 目录。
+插件包在本仓库的 `plugin/` 目录，安装目标固定为 `~/.minimax/plugins/mcode-usage-viewer`（Windows 为 `%USERPROFILE%\.minimax\plugins\mcode-usage-viewer`）。
 
-### 方式一：复制安装（长期使用）
+### 方式一：一键脚本（推荐）
+
+脚本会取仓库里的 `plugin/` 目录、逐文件复制到插件目录，并检查 Node 版本；已装过则直接覆盖更新。
+
+**macOS / Linux**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zenhonor/mcode-usage-viewer/main/install.sh | bash
+```
+
+**Windows（PowerShell）**
+
+```powershell
+irm https://raw.githubusercontent.com/zenhonor/mcode-usage-viewer/main/install.ps1 | iex
+```
+
+已经 clone 过仓库的话，在仓库根目录直接跑脚本，用本地文件、不联网：
+
+```bash
+./install.sh
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+自定义安装位置或分支：
 
 ```bash
 # macOS / Linux
+./install.sh --dest /path/to/plugins/mcode-usage-viewer --branch main
+```
+
+```powershell
+# Windows
+.\install.ps1 -Destination "D:\mcode-plugins\mcode-usage-viewer" -Branch main
+```
+
+### 方式二：手动复制
+
+```bash
+# macOS / Linux
+git clone --depth 1 https://github.com/zenhonor/mcode-usage-viewer.git
 mkdir -p ~/.minimax/plugins
-cp -r plugin ~/.minimax/plugins/mcode-usage-viewer
-rm -rf ~/.minimax/plugins/mcode-usage-viewer/.minimax-plugin/types
+cp -R mcode-usage-viewer/plugin ~/.minimax/plugins/mcode-usage-viewer
 ```
 
 ```powershell
 # Windows PowerShell
+git clone --depth 1 https://github.com/zenhonor/mcode-usage-viewer.git
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.minimax\plugins" | Out-Null
-Copy-Item -Recurse -Force "plugin" "$env:USERPROFILE\.minimax\plugins\mcode-usage-viewer"
-Remove-Item -Recurse -Force "$env:USERPROFILE\.minimax\plugins\mcode-usage-viewer\.minimax-plugin\types"
+Copy-Item -Recurse -Force ".\mcode-usage-viewer\plugin" "$env:USERPROFILE\.minimax\plugins\mcode-usage-viewer"
 ```
 
-装好后重开一个会话即可看到状态条。
+只需复制 `plugin/` 这一层。`.minimax-plugin/types/` 是开发预览时生成的类型缓存，不需要复制（一键脚本会自动跳过它）。
 
-### 方式二：开发预览（改代码时用）
+### 方式三：让 agent 帮你装
+
+把下面这段提示词发给 MiniMax Code 或任何能执行命令的 agent：
+
+```text
+帮我在这台机器上安装 MiniMax Code 插件 mcode-usage-viewer：
+
+1. 把 https://github.com/zenhonor/mcode-usage-viewer 浅克隆到临时目录（git clone --depth 1），只需要其中的 plugin/ 目录。
+2. 把 plugin/ 里的文件复制到 ~/.minimax/plugins/mcode-usage-viewer/，保持目录结构；如果目标已存在，覆盖同名文件。
+3. 不要复制 .minimax-plugin/types/（如果存在）；不要修改 ~/.minimax/config.yaml；不要读取或回显任何 API Key。
+4. 确认 node --version 不低于 22.5，并列出安装后目录里的文件数。
+5. 告诉我结果，并提醒我重开一个本地会话才能看到状态条。
+```
+
+### 确认装好了
+
+1. 重开一个**本地会话**（状态条只在这个会话类型里渲染）。
+2. 输入框上方出现一行状态条；点 ⓘ 能打开详情页。
+3. 插件列表里出现 `mcode-usage-viewer`，`source: local`、`enabled: true`。若没出现，重启桌面应用再看。
+
+### 更新
+
+重新执行一次一键脚本即可覆盖同名文件。若从更早的版本升级且行为异常，先删掉 `~/.minimax/plugins/mcode-usage-viewer` 再装一次。
+
+### 卸载
+
+在插件列表里禁用或删除该插件；或直接删除 `~/.minimax/plugins/mcode-usage-viewer` 目录，然后重启应用。
+
+### 开发预览（改代码时用）
 
 把本仓库的 `plugin/` 目录作为预览源加载即可，修改后无需重新安装：
 
@@ -126,21 +219,24 @@ extension { "action": "preview", "pluginId": "mcode-usage-viewer", "sourcePath":
 
 ## 开发
 
-```
-plugin/
-├── hooks/                 # 界面与接线（只读 state，不发请求）
-│   ├── register.tsx       #   状态条层 + 详情页 + 钩子接线
-│   ├── hud.ts             #   纯状态转换（可直接单测）
-│   ├── format.ts          #   纯格式化与阈值
-│   ├── state.ts           #   defineState
-│   └── register.test.tsx  #   宿主渲染测试
-├── server/                # 取数后端（纯 Node，零依赖，stdio MCP）
-│   ├── hud-server.mjs     #   MCP 服务：session_stats / provider_quota / get_config / set_config
-│   ├── stats.mjs          #   本地数据库读取与聚合
-│   ├── providers.mjs      #   provider 注册表与三个适配器
-│   ├── app-config.mjs     #   config.yaml 子集读取
-│   └── config.mjs         #   插件自身配置
-└── hud.mcp.json           # MCP 服务声明
+```text
+mcode-usage-viewer/
+├── install.sh             # 一键安装（macOS / Linux）
+├── install.ps1            # 一键安装（Windows PowerShell）
+└── plugin/                # 插件包（只有这一层需要装到 ~/.minimax/plugins/）
+    ├── hooks/             # 界面与接线（只读 state，不发请求）
+    │   ├── register.tsx   #   状态条层 + 详情页 + 钩子接线
+    │   ├── hud.ts         #   纯状态转换（可直接单测）
+    │   ├── format.ts      #   纯格式化与阈值
+    │   ├── state.ts       #   defineState
+    │   └── register.test.tsx  # 宿主渲染测试
+    ├── server/            # 取数后端（纯 Node，零依赖，stdio MCP）
+    │   ├── hud-server.mjs #   MCP 服务：session_stats / provider_quota / get_config / set_config
+    │   ├── stats.mjs      #   本地数据库读取、聚合与会话树
+    │   ├── providers.mjs  #   provider 识别、额度与余额适配器
+    │   ├── app-config.mjs #   config.yaml 子集读取
+    │   └── config.mjs     #   插件自身配置
+    └── hud.mcp.json       # MCP 服务声明
 ```
 
 **测试**
@@ -160,14 +256,9 @@ cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.tes
 - 状态条最多两行、三个按钮，只用 `sm` 字号，状态只能用 `Tag` 的 tone 表达
 - 零第三方依赖，只能用 Node 内置模块
 
-## 设计文档
-
-- 设计说明与约束：[`docs/superpowers/specs/2026-11-29-session-hud-design.md`](docs/superpowers/specs/2026-11-29-session-hud-design.md)
-- 实现计划：[`docs/superpowers/plans/2026-11-29-session-hud.md`](docs/superpowers/plans/2026-11-29-session-hud.md)
-
 ## 许可证
 
-[MIT](LICENSE) © honamchen
+[MIT](LICENSE) © zenhonor
 
 ---
 
