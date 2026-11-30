@@ -636,6 +636,28 @@ test('a quota failure with no last good value draws no freshness marker', async 
   expect(find(site, { text: '缓存 90%' })).toBeDefined();
 });
 
+test('a stale quota note replaces the plain stale marker instead of doubling it', async () => {
+  // 用真实转移构造 seed：额度失败留下「额度过期」，统计失败再把会话标成 stale。
+  const stale = hudAfterStats(
+    hudAfterQuota(
+      { status: 'ok', totals, quota, note: '', quotaNote: '' },
+      { ok: false, reason: 'network', provider: 'minimax', label: 'MiniMax' },
+    ),
+    { ok: false, reason: 'db-busy' },
+  );
+  const site = await mount({
+    register,
+    site: 'above-prompt',
+    state: { hud: stale },
+  });
+  expect(stale.status).toBe('stale');
+  expect(stale.quotaNote).toBe('network');
+  expect(find(site, { key: 'quota-stale' })).toBeDefined();
+  expect(find(site, { text: '额度过期' })).toBeDefined();
+  expect(find(site, { key: 'stale' })).toBeUndefined();
+  expect(find(site, { text: '过期' })).toBeUndefined();
+});
+
 // M2：重置倒计时与「最近查询」的纯格式化，以及详情页对两者的绘制。
 
 test('formatResetCountdown covers the boundary cases', () => {

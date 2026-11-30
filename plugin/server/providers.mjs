@@ -164,6 +164,7 @@ function parseMimo(payload) {
 }
 
 const money = (value) => {
+  if (typeof value === 'string' && value.trim() === '') return null;
   const n = typeof value === 'string' ? Number(value) : value;
   return typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
 };
@@ -440,7 +441,12 @@ const PLAN_ADAPTERS = new Map([
       label: 'Zhipu GLM',
       auth: ({ host }) => (host === 'api.z.ai' ? 'bearer' : 'raw'),
       retryOtherAuth: true,
-      endpoints: ({ host }) => [host === 'api.z.ai' ? ZHIPU_INTL_URL : ZHIPU_CN_URL],
+      endpoints: ({ host }) => {
+        if (host === 'api.z.ai') return [ZHIPU_INTL_URL, ZHIPU_CN_URL];
+        if (host === 'open.bigmodel.cn') return [ZHIPU_CN_URL, ZHIPU_INTL_URL];
+        // 没有 baseURL（或不是这两家）时不要假定是国内站：国内优先，但国际站也试一次。
+        return [ZHIPU_CN_URL, ZHIPU_INTL_URL];
+      },
       parse: parseZhipu,
     },
   ],
@@ -488,6 +494,9 @@ function readEntry(provider, env) {
 }
 
 function resolveKey(provider, adapter, storedKey, entry) {
+  // 内置 provider 段（`provider: <id>`）的 Key 只属于该 id 自己的 adapter：
+  // 一个把 baseURL 指到别家的 provider:minimax 段不能把它的 Key 带出去。
+  if (!provider.startsWith(CUSTOM_PREFIX) && provider !== adapter) return '';
   // 插件自存的那把 Key 只属于 MiniMax，而且 adapter 也必须真的是 minimax：
   // 一个把 baseURL 指到别家的 provider:minimax 不能把这把 Key 带出去。
   if (provider === 'minimax' && adapter === 'minimax' && looksLikeMinimaxKey(storedKey)) {

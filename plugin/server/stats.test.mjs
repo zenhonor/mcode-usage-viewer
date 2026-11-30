@@ -220,3 +220,17 @@ test('aggregate reports a null context when the field is missing', () => {
   ], 's1');
   assert.equal(t.context, null);
 });
+
+test('aggregate skips a trailing root row that has no context_usage', () => {
+  const rows = [
+    {
+      session_id: 's1', msg_id: 'a', turn_id: 't1', inp: 1, outp: 1, cr: 0, req: 1000, dec: 1000, ts: 1,
+      ctx_used: 1250, ctx_win: 10000, ctx_json: JSON.stringify({ components: [] }),
+    },
+    { session_id: 's1', msg_id: 'b', turn_id: 't1', inp: 1, outp: 1, cr: 0, req: 1000, dec: 1000, ts: 2 },
+  ];
+  const t = aggregate(rows, 's1');
+  assert.equal(t.context?.used, 1250);
+  assert.equal(t.context?.window, 10000);
+  assert.equal(t.context?.percent, 12.5);
+});

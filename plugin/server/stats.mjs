@@ -50,7 +50,7 @@ ORDER BY m.id`;
 // 「没有子代理」，而真实的数据库故障必须抛出去交给快照路径重试。
 function missingSessionsTable(error) {
   const message = String(error?.message ?? '');
-  return /local_runtime_sessions/i.test(message) || /no such table/i.test(message);
+  return /local_runtime_sessions/i.test(message);
 }
 
 function queryRows(db, sessionId) {
@@ -174,11 +174,12 @@ export function aggregate(rows, rootId = '') {
   return {
     turns: new Set(turns.map((t) => t.turnId ?? t.msgId)).size,
     ...all,
+    // 上下文取「最近一条带 `context_usage` 的根行」：最新一条只有 usage 时不能把整块变 null。
     context: contextOf(
       turns
         .filter((t) => t.sessionId === rootId || !rootId)
         .map((t) => byMsg.get(`${t.sessionId}|${t.msgId}`))
-        .filter(Boolean)
+        .filter((row) => row && num(row.ctx_used) && num(row.ctx_win))
         .sort((a, b) => num(a.ts) - num(b.ts))
         .pop(),
     ),

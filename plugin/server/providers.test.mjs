@@ -714,6 +714,30 @@ test('a CN zhipu section is now recognised without renaming anything', async () 
   }, config);
 });
 
+test('a zai section without a baseURL tries the CN endpoint, then the international one', async () => {
+  resetEndpointMemory();
+  const calls = [];
+  const impl = async (url) => {
+    calls.push(url);
+    if (url === 'https://open.bigmodel.cn/api/monitor/usage/quota/limit') {
+      return { status: 404, ok: false, json: async () => ({}) };
+    }
+    return { status: 200, ok: true, json: async () => ZAI_PAYLOAD };
+  };
+  const result = await withConfig(async (env) =>
+    fetchProviderQuota({ model: 'custom_provider:zai/glm-4.6', env, fetchImpl: impl }),
+  `custom_provider:
+  zai:
+    options:
+      apiKey: ${ZAI_KEY}
+`);
+  assert.equal(result.ok, true);
+  assert.deepEqual(calls, [
+    'https://open.bigmodel.cn/api/monitor/usage/quota/limit',
+    'https://api.z.ai/api/monitor/usage/quota/limit',
+  ]);
+});
+
 test('a minimax section pointed at another vendor never sends the stored key', async () => {
   const impl = stubFetch({ data: { limits: [] } });
   const result = await withConfig(async (env) =>
@@ -726,6 +750,7 @@ test('a minimax section pointed at another vendor never sends the stored key', a
   minimax:
     options:
       baseURL: https://api.z.ai/api/monitor/usage/quota/limit
+      apiKey: ${MINIMAX_CONFIG_KEY}
 `);
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'no-key');
@@ -976,5 +1001,48 @@ test('an overdrawn openrouter account reports zero instead of a negative amount'
 `);
   assert.equal(result.ok, true);
   assert.equal(result.balance.amount, 0);
+});
+
+const DEEPSEEK_CONFIG = `custom_provider:
+  deepseek:
+    options:
+      baseURL: https://api.deepseek.com/v1
+      apiKey: balance_test_0000000000000000
+`;
+
+test('a balance adapter reports a 401 as unauthorized', async () => {
+  const result = await withConfig(async (env) => {
+    const impl = stubFetch({}, { status: 401 });
+    return fetchProviderQuota({ model: 'custom_provider:deepseek/m', env, fetchImpl: impl });
+  }, DEEPSEEK_CONFIG);
+  assert.deepEqual(result, {
+    ok: false,
+    reason: 'unauthorized',
+    provider: 'custom_provider:deepseek',
+    kind: 'balance',
+    adapter: 'deepseek',
+    label: 'DeepSeek',
+  });
+});
+
+test('a balance adapter reports an unreadable body as parse', async () => {
+  const result = await withConfig(async (env) => {
+    const impl = async () => ({
+      status: 200,
+      ok: true,
+      json: async () => {
+        throw new Error('not json');
+      },
+    });
+    return fetchProviderQuota({ model: 'custom_provider:deepseek/m', env, fetchImpl: impl });
+  }, DEEPSEEK_CONFIG);
+  assert.deepEqual(result, {
+    ok: false,
+    reason: 'parse',
+    provider: 'custom_provider:deepseek',
+    kind: 'balance',
+    adapter: 'deepseek',
+    label: 'DeepSeek',
+  });
 });
 

@@ -160,6 +160,14 @@ export const register: Register = (on) => {
   });
 
   on('turn.complete', async (ctx) => {
+    // 会话中途换模型后，详情页的模型行也要跟上；空模型只跳过这次写入。
+    try {
+      const model = String(ctx.session.model ?? '');
+      if (model) await ctx.state.set('model', model);
+    } catch {
+      // 模型行缺失不影响本轮统计；下一次完成会再写一次。
+    }
+
     try {
       const data = payloadOf(await ctx.mcp.call('hud', 'session_stats', { sessionId: ctx.session.id }));
       const hud = ctx.state.get('hud') as HudState;
@@ -628,7 +636,10 @@ export const register: Register = (on) => {
       if (showsQuota && (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io')) {
         rowTwo.push(tag('quota-stale', '额度过期'));
       }
-      if (hud.status === 'stale') rowTwo.push(tag('stale', '过期'));
+      // 「额度过期」已经说明取数失败，不再叠一个单独的「过期」。
+      if (hud.status === 'stale' && !(showsQuota && (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io'))) {
+        rowTwo.push(tag('stale', '过期'));
+      }
     } else if (hud.status === 'failed') {
       rowOne.push(tag('none', '—'));
     }
