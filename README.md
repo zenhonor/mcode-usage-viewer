@@ -2,15 +2,11 @@
 
 **中文** ｜ [English](README.en.md)
 
-[![GitHub release](https://img.shields.io/github/v/release/zenhonor/mcode-usage-viewer?style=flat-square&label=release)](https://github.com/zenhonor/mcode-usage-viewer/releases)
-[![GitHub downloads](https://img.shields.io/github/downloads/zenhonor/mcode-usage-viewer/total?style=flat-square&label=downloads)](https://github.com/zenhonor/mcode-usage-viewer/releases)
-[![GitHub stars](https://img.shields.io/github/stars/zenhonor/mcode-usage-viewer?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer/stargazers)
-[![GitHub Discussions](https://img.shields.io/github/discussions/zenhonor/mcode-usage-viewer?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer/discussions)
 [![Platform](https://img.shields.io/badge/platform-MiniMax%20Code%20desktop-6f42c1?style=flat-square)](https://www.minimax.io)
 [![Plugin size](https://img.shields.io/badge/plugin%20size-~200%20KB-blue?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer/tree/main/plugin)
 [![Node](https://img.shields.io/badge/node-%E2%89%A5%2022.5-339933?style=flat-square)](https://nodejs.org/)
-![Runtime](https://img.shields.io/badge/runtime-local%20sessions-lightgrey?style=flat-square)
-[![License](https://img.shields.io/github/license/zenhonor/mcode-usage-viewer?style=flat-square)](LICENSE)
+[![Runtime](https://img.shields.io/badge/runtime-local%20sessions-lightgrey?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer#%E7%8E%AF%E5%A2%83%E8%A6%81%E6%B1%82)
+[![License](https://img.shields.io/badge/license-MIT-3DA639?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer/blob/main/LICENSE)
 
 > 给 [MiniMax Code](https://www.minimax.io) 桌面版加一条会话状态条：上下文占用、生成速度、本会话 token 用量与缓存命中率，以及**当前 provider 的套餐剩余额度**。
 
