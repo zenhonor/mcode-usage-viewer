@@ -552,6 +552,6 @@ provider 识别实测失效：本机 `custom_provider` 的段名是 `opencode-go
 ## v3-10 未验证项（实现前先打一次真实响应）
 
 1. **Kimi 新套餐字段**（`usages.limit_5h/limit_7d/limit_month_*` 的 `used_ratio`、`reset_time`）：来自 cc-switch 源码，本机无 Kimi Key，未实测。
-2. **小米 MiMo Token Plan** 的字段路径：只确认了端点与 `tp-` Key，字段未读到。
+2. **小米 MiMo Token Plan** 的字段路径：只确认了端点与 `tp-` Key，字段未读到。**2026-11-30 用户裁决**：当 limit 带百分比但没带窗口名时，按出现顺序补 `5h`/`week`/`month`，而不是整块隐藏——这是本插件唯一一处「宁可猜也不隐藏」，记录在此以免被当成缺陷反复上报。
 3. **MiniMax 两个端点**哪个可用：cc-switch 用 `/v1/api/openplatform/coding_plan/remains`，v2 用 `/v1/token_plan/remains`，两者都可能随账号不同；按回退实现并在真实 Key 上各打一次。
 4. **StepFun / Novita** 的字段名来自 cc-switch `balance.rs`，未本机验证。
