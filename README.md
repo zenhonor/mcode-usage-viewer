@@ -25,6 +25,7 @@ MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显�
 - [隐私与数据](#隐私与数据)
 - [已知限制](#已知限制)
 - [开发](#开发)
+- [致谢](#致谢)
 - [许可证](#许可证)
 
 ## 功能
@@ -249,6 +250,10 @@ cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.tes
 - 绘图必须是纯读：只能读 `ctx.state` / `ctx.clock.now()`
 - 状态条最多两行、三个按钮，只用 `sm` 字号，状态只能用 `Tag` 的 tone 表达
 - 零第三方依赖，只能用 Node 内置模块
+
+## 致谢
+
+部分套餐与余额的查询方案参考自 [cc-switch](https://github.com/farion1231/cc-switch)，感谢其作者与贡献者。
 
 ## 许可证
 

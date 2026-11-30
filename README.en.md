@@ -25,6 +25,7 @@ The built-in indicator shows context usage and cache hit rate only — no genera
 - [Privacy and data](#privacy-and-data)
 - [Known limitations](#known-limitations)
 - [Development](#development)
+- [Acknowledgements](#acknowledgements)
 - [License](#license)
 
 ## Features
@@ -249,6 +250,10 @@ cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.tes
 - Drawing is read-only: only `ctx.state` and `ctx.clock.now()` may be read
 - The band allows at most two rows and three buttons, `sm` text size only, and status expressed through `Tag` tone only
 - Zero third-party dependencies: Node built-in modules only
+
+## Acknowledgements
+
+Parts of the plan and balance query approach are derived from [cc-switch](https://github.com/farion1231/cc-switch); thanks to its authors and contributors.
 
 ## License
 
