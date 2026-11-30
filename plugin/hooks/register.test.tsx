@@ -104,17 +104,38 @@ test('idle keeps the detail button and hides every number', async () => {
   expect(find(site, { text: /缓存/ })).toBe(undefined);
 });
 
-test('ok renders hit rate, throughput and totals', async () => {
+test('ok renders the performance row and the usage row', async () => {
   const site = await mount({
     register,
     site: 'above-prompt',
-    state: { hud: { status: 'ok', totals, quota, note: '' } },
+    state: { hud: { status: 'ok', totals, quota, note: '', quotaNote: '' } },
   });
+  // 第一行：缓存 / 生成速度 / 上下文
+  expect(find(site, { key: 'hit' })).toBeDefined();
   expect(find(site, { text: '缓存 90%' })).toBeDefined();
   expect(find(site, { text: '18.2 t/s' })).toBeDefined();
+  expect(find(site, { text: '上下文 12%' })).toBeDefined();
+  // 第二行：入出 / 两个窗口 / 详情
   expect(find(site, { text: '入 10.0k · 出 200' })).toBeDefined();
   expect(find(site, { text: '5h 62%' })).toBeDefined();
   expect(find(site, { text: '周 83%' })).toBeDefined();
+  expect(find(site, { label: '详情' })).toBeDefined();
+});
+
+test('a context under 70% needs no tone, 70% and 90% do', async () => {
+  const at = (percent: number) => ({
+    ...totals,
+    context: { ...totals.context, percent },
+  });
+  for (const [percent, expected] of [[69, undefined], [75, 'warning'], [95, 'danger']] as const) {
+    const site = await mount({
+      register,
+      site: 'above-prompt',
+      state: { hud: { status: 'ok', totals: at(percent), quota: null, note: '', quotaNote: '' } },
+    });
+    const node = find(site, { key: 'ctx' })?.node as { props?: { tone?: string } } | undefined;
+    expect(node?.props?.tone).toBe(expected);
+  }
 });
 
 test('no key hides the quota tag entirely', async () => {

@@ -2,6 +2,7 @@ import type { Register, RenderTree } from '@minimax/mcode-plugin-extension';
 import { Box, Button, Input, Tag, Text } from '@minimax/mcode-plugin-extension/ui';
 
 import {
+  contextTone,
   formatClock,
   formatCount,
   formatTps,
@@ -69,8 +70,8 @@ function providerOfResult(data: any, model: string): string {
 let quotaDelayMs = 300_000;
 let nextQuotaAt = 0;
 
-const tag = (key: string, label: string, warning = false) =>
-  warning ? Tag({ key, label, tone: 'warning' }) : Tag({ key, label });
+const tag = (key: string, label: string, tone?: 'warning' | 'danger') =>
+  tone ? Tag({ key, label, tone }) : Tag({ key, label });
 
 export const register: Register = (on) => {
   on('session.start', async (ctx) => {
@@ -498,16 +499,21 @@ export const register: Register = (on) => {
 
   on('ui.render', { site: 'above-prompt' }, async (ctx, e, next) => {
     const hud = ctx.state.get('hud') as HudState;
-    const row: RenderTree[] = [];
+    const rowOne: RenderTree[] = [];
+    const rowTwo: RenderTree[] = [];
 
     if (hud.status === 'ok' || hud.status === 'stale') {
-      const totals = hud.totals;
-      if (totals && totals.turns > 0) {
-        row.push(tag('hit', `缓存 ${Math.round(totals.hitRate)}%`, hitTone(totals.hitRate) === 'warning'));
-        row.push(tag('tps', formatTps(totals.tpsGen)));
-        row.push(tag('io', `入 ${formatCount(totals.input + totals.cacheRead)} · 出 ${formatCount(totals.output)}`));
+      const totals = hud.totals as TotalsView | null;
+      if (totals && totals.calls > 0) {
+        rowOne.push(tag('hit', `缓存 ${Math.round(totals.hitRate)}%`, hitTone(totals.hitRate)));
+        rowOne.push(tag('tps', formatTps(totals.tpsGen)));
+        // 没有 context 就整块不画；有值才谈阈值。
+        if (totals.context) {
+          rowOne.push(tag('ctx', `上下文 ${Math.round(totals.context.percent)}%`, contextTone(totals.context.percent)));
+        }
+        rowTwo.push(tag('io', `入 ${formatCount(totals.input + totals.cacheRead)} · 出 ${formatCount(totals.output)}`));
       } else if (hud.status === 'stale') {
-        row.push(tag('none', '—'));
+        rowOne.push(tag('none', '—'));
       }
       // 没有 Key / 未注册 provider 时额度段整段隐藏；失败原因记在 `quotaNote`。
       const quotaNote = String(hud.quotaNote ?? '');
@@ -516,27 +522,27 @@ export const register: Register = (on) => {
       const windows = quotaWindows(quotaView, 2);
       if (quotaNote === 'unauthorized') {
         // Key 失效时上一次的百分比不能再以「当前值」示人，只留一个危险标记（§8）。
-        row.push(Tag({ key: 'quota-invalid', label: 'Key 失效', tone: 'danger' }));
+        rowTwo.push(Tag({ key: 'quota-invalid', label: 'Key 失效', tone: 'danger' }));
       } else if (windows.length > 0) {
         // 只画前两个窗口；短名来自窗口 id，不用服务器 label。
         for (const slot of windows) {
-          row.push(tag(`quota-${slot.id}`, windowTagLabel(slot), windowNeedsWarning(slot)));
+          rowTwo.push(tag(`quota-${slot.id}`, windowTagLabel(slot), windowNeedsWarning(slot) ? 'warning' : undefined));
         }
         // 网络 / 解析 / 配置读取失败时数字仍是上次的，必须显式说明它已经过期（§8）。
         if (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io') {
-          row.push(tag('quota-stale', '额度过期'));
+          rowTwo.push(tag('quota-stale', '额度过期'));
         }
       }
-      if (hud.status === 'stale') row.push(tag('stale', '过期'));
+      if (hud.status === 'stale') rowTwo.push(tag('stale', '过期'));
     } else if (hud.status === 'failed') {
-      row.push(tag('none', '—'));
+      rowOne.push(tag('none', '—'));
     }
 
-    row.push(
+    rowTwo.push(
       Button({
         key: 'open',
         label: '详情',
-        icon: 'list',
+        icon: 'kanban',
         variant: 'plain',
         onPress: () => ctx.ui.open({ id: 'session-hud', title: '会话状态', focus: true }),
       }),
@@ -546,7 +552,8 @@ export const register: Register = (on) => {
       direction: 'column',
       gap: '1',
       children: [
-        Box({ direction: 'row', wrap: true, gap: '2', align: 'center', children: row }),
+        Box({ direction: 'row', wrap: true, gap: '2', align: 'center', children: rowOne }),
+        Box({ direction: 'row', wrap: true, gap: '2', align: 'center', children: rowTwo }),
         await next(),
       ],
     });
