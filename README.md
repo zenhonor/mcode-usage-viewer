@@ -48,7 +48,7 @@ MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显�
 
 DeepSeek、SiliconFlow、OpenRouter、StepFun、Novita、Moonshot。状态条显示「余额 ¥/＄金额」，详情页给出币种与查询时间。
 
-**明确不做**：Claude / Codex / Gemini 的订阅额度（只能 OAuth 登录态）、智谱团队版（要组织与项目头）、火山方舟（AK/SK 签名）、ZenMux（要用户自填 base_url，与「主机名写死」冲突）。未登记的 provider 不会显示额度段，也不会报错。
+**明确不做**：Claude / Codex / Gemini 的订阅额度（只能 OAuth 登录态）、智谱团队版（要组织与项目头）、api.zhipuai.cn（智谱另一个套餐域，端点与鉴权未验证，不做）、火山方舟（AK/SK 签名）、ZenMux（要用户自填 base_url，与「主机名写死」冲突）。未登记的 provider 不会显示额度段，也不会报错。
 
 ## 状态与降级
 
@@ -101,7 +101,7 @@ extension { "action": "preview", "pluginId": "session-hud", "sourcePath": "<仓�
 
 ## 配置
 
-**多数情况下不需要配置。** OpenCode Go 与 Z.ai 的 Key 直接从 MiniMax Code 自己的 provider 配置里读取（`~/.minimax/config.yaml`），你已经在用哪家，插件就查哪家。
+**多数情况下不需要配置。** 除 MiniMax 之外，所有 provider 的 Key 都直接从 MiniMax Code 自己的 provider 配置里读取（`~/.minimax/config.yaml` 该段的 `apiKey` 或 `options.apiKey`）：你已经在用哪家，插件就查哪家。
 
 只有 **MiniMax 套餐额度**需要在详情页填一次订阅 Key（`sk-…` 或 `sk-cp-…`）。填错 provider 的 Key 会被前缀校验挡下并提示，不会静默写入。
 
@@ -121,8 +121,8 @@ extension { "action": "preview", "pluginId": "session-hud", "sourcePath": "<仓�
 - **t/s 没有可用时长时保留 `—`**：没有生成时长的调用仍占一格，不隐藏、不补 0，免得同一行的标签数量忽多忽少；命中率不走这个例外。
 - **未文档化端点**：OpenCode Go 的 `/zen/go/v1/usage` 是第一方但未公开的路由，曾经改过响应形态。解析器逐窗口容错，认不出来就隐藏，不会显示错数字。若哪天它变了，额度段会自己消失而不是崩掉。
 - **智谱新版积分套餐**：某些套餐查询需要额外的组织 / 项目请求头，本版未实现；本账号直连可用。
-- **额度只有百分比**：这三家都不回传金额，所以只能显示剩余比例，不承诺具体金额。
-- **zai 的月度窗口**是工具调用次数（如 524/4000），不是 token。
+- **套餐型只显示百分比，余额型只显示金额**：套餐型的五家上游都不回传金额，所以只给剩余比例；余额型（DeepSeek / SiliconFlow / OpenRouter / StepFun / Novita / Moonshot）只给可用金额，换算不出「用了套餐的百分之多少」。
+- **智谱的工具调用窗口**按次数计（如 524/4000），不是 token；它排在 5 小时与周之后，只在详情页出现。
 
 ## 开发
 
