@@ -1,0 +1,18 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-11-30
+
+### Added
+
+- 版本管理与自动更新：详情页显示当前版本与已安装版本，查询 GitHub Releases 最新版，用户确认后安装。
+- 安装前自动备份，写入失败自动恢复；详情页提供一键回滚。
+- 状态条在有新版或待重启时显示一个提示标签。
+- `install.json` 安装标记：安装脚本写入，开发预览不参与自动更新。
+
+### Fixed
+
+- `serverInfo.version` 改为读取 `plugin.json`，不再停留在 0.1.0。
