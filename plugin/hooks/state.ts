@@ -1,5 +1,7 @@
 import { defineState } from '@minimax/mcode-plugin-extension';
 
+import { EMPTY_UPDATE } from './update';
+
 export const state = defineState({
   hud: {
     default: {
@@ -19,6 +21,7 @@ export const state = defineState({
   // 写一次，之后每次 `provider_quota` 结果（成功或失败）都会覆盖它。
   // 绘图只能读 state，不能读 `ctx.session`，所以详情页判断「是否显示 MiniMax Key 表单」要靠它。
   provider: { default: '' },
+  update: { default: { ...EMPTY_UPDATE } },
 });
 
 declare module '@minimax/mcode-plugin-extension' {
