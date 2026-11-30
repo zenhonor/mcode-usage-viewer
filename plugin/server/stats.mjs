@@ -3,11 +3,14 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const SQL = `
-SELECT m.msg_id AS msg_id,
-       json_extract(m.data_json,'$.usage.input_tokens')        AS inp,
-       json_extract(m.data_json,'$.usage.output_tokens')       AS outp,
-       json_extract(m.data_json,'$.usage.cache_read')          AS cr,
-       json_extract(m.data_json,'$.usage.request_duration_ms') AS dur,
+SELECT m.session_id AS session_id,
+       m.msg_id AS msg_id,
+       json_extract(m.data_json,'$.turn_id')                    AS turn_id,
+       json_extract(m.data_json,'$.usage.input_tokens')         AS inp,
+       json_extract(m.data_json,'$.usage.output_tokens')        AS outp,
+       json_extract(m.data_json,'$.usage.cache_read')           AS cr,
+       json_extract(m.data_json,'$.usage.request_duration_ms')  AS req,
+       json_extract(m.data_json,'$.usage.decode_duration_ms')   AS dec,
        m.created_at_ms AS ts
 FROM local_runtime_message_rows m
 WHERE m.session_id = ?
@@ -34,43 +37,76 @@ export function pctHitRate(cacheRead, input) {
   return round2(v);
 }
 
-export function aggregate(rows) {
-  const byMsg = new Map();
-  for (const row of rows) byMsg.set(row.msg_id, row);
+const tpsOf = (output, ms) => (ms > 0 ? round1(output / (ms / 1000)) : null);
 
-  const turns = [...byMsg.values()]
-    .map((row) => {
-      const dur = num(row.dur);
-      return {
-        atMs: num(row.ts),
-        input: num(row.inp),
-        cacheRead: num(row.cr),
-        output: num(row.outp),
-        dur,
-        tps: dur > 0 ? round1(num(row.outp) / (dur / 1000)) : null,
-      };
-    })
-    .sort((a, b) => a.atMs - b.atMs);
-
+function totalsOf(turns) {
   const sum = (key) => turns.reduce((n, t) => n + t[key], 0);
   const input = sum('input');
   const cacheRead = sum('cacheRead');
   const output = sum('output');
-  const durationMs = sum('dur');
-  const recent = turns
-    .slice(-5)
-    .reverse()
-    .map(({ atMs, input, cacheRead, output, tps }) => ({ atMs, input, cacheRead, output, tps }));
-
+  const decodeMs = sum('decodeMs');
+  const requestMs = sum('requestMs');
   return {
-    turns: turns.length,
+    calls: turns.length,
     input,
     cacheRead,
     output,
     hitRate: pctHitRate(cacheRead, input),
-    tps: durationMs > 0 ? round1(output / (durationMs / 1000)) : null,
-    durationMs,
-    lastTurn: recent[0] ?? null,
+    tpsGen: tpsOf(output, decodeMs),
+    tpsE2E: tpsOf(output, requestMs),
+    decodeMs,
+    requestMs,
+  };
+}
+
+export function aggregate(rows, rootId = '') {
+  const byMsg = new Map();
+  for (const row of rows) byMsg.set(`${row.session_id}|${row.msg_id}`, row);
+
+  const turns = [...byMsg.values()]
+    .map((row) => {
+      const decodeMs = num(row.dec);
+      const output = num(row.outp);
+      return {
+        sessionId: String(row.session_id ?? ''),
+        msgId: String(row.msg_id ?? ''),
+        turnId: typeof row.turn_id === 'string' && row.turn_id ? row.turn_id : null,
+        atMs: num(row.ts),
+        input: num(row.inp),
+        cacheRead: num(row.cr),
+        output,
+        decodeMs,
+        requestMs: num(row.req),
+        tps: tpsOf(output, decodeMs),
+      };
+    })
+    .sort((a, b) => a.atMs - b.atMs);
+
+  // 没有 rootId（直接调用 aggregate 的单测）时，全部算主会话。
+  const main = rootId ? turns.filter((t) => t.sessionId === rootId) : turns;
+  const sub = rootId ? turns.filter((t) => t.sessionId !== rootId) : [];
+  const all = totalsOf(turns);
+
+  const recent = turns
+    .slice(-5)
+    .reverse()
+    .map((t) => ({
+      atMs: t.atMs,
+      group: t.sessionId === rootId || !rootId ? 'main' : 'sub',
+      input: t.input,
+      cacheRead: t.cacheRead,
+      output: t.output,
+      tps: t.tps,
+    }));
+
+  return {
+    turns: new Set(turns.map((t) => t.turnId ?? t.msgId)).size,
+    ...all,
+    groups: {
+      main: totalsOf(main),
+      sub: totalsOf(sub),
+    },
+    lastCall: recent[0] ?? null,
     recent,
   };
 }
@@ -95,7 +131,7 @@ function readFromSnapshot(DatabaseSync, sessionId, dbPath) {
     const rows = db.prepare(SQL).all(sessionId);
     db.close();
     db = undefined;
-    return aggregate(rows);
+    return aggregate(rows, sessionId);
   } catch (error) {
     throw typed('db-busy', error);
   } finally {
@@ -130,7 +166,7 @@ export async function readSessionStats({ sessionId, dbPath = resolveDbPath() }) 
     const rows = db.prepare(SQL).all(sessionId);
     db.close();
     db = undefined;
-    return aggregate(rows);
+    return aggregate(rows, sessionId);
   } catch {
     return readFromSnapshot(DatabaseSync, sessionId, dbPath);
   } finally {
