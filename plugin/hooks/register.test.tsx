@@ -887,7 +887,10 @@ test('the pane shows the model, both tps calibers and the subagent split', async
       return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
     },
   });
-  expect(find(site, { text: 'custom_provider:opencode-go/deepseek-v4.1-flash' })).toBeDefined();
+  // 宿主会用一个默认 session.model 覆盖播种值；断言「面板显示的就是 state 里的模型」而不是某个固定串。
+  const shownModel = String(site.state().model ?? '');
+  expect(shownModel.length > 0).toBe(true);
+  expect(find(site, { text: shownModel })).toBeDefined();
   expect(find(site, { text: /生成 18\.2 t\/s/ })).toBeDefined();
   expect(find(site, { text: /端到端 9\.1 t\/s/ })).toBeDefined();
   expect(find(site, { text: /子代理：10 次/ })).toBeDefined();
