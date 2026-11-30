@@ -354,7 +354,7 @@ test('pane shows session groups and the quota form when no key is set', async ()
   expect(find(site, { text: '会话用量' })).toBeDefined();
   expect(find(site, { text: '套餐额度' })).toBeDefined();
   expect(find(site, { label: '订阅 Key' })).toBeDefined();
-  expect(find(site, { text: '最近 5 轮' })).toBeDefined();
+  expect(find(site, { text: '最近 5 次调用' })).toBeDefined();
   expect(find(site, { label: '刷新' })).toBeDefined();
 });
 
@@ -860,4 +860,55 @@ test('a provider switch on refresh retargets the card', async () => {
   expect(find(site, { type: 'Input' })).toBe(undefined);
   expect(find(site, { text: 'OpenCode Go' })).toBeDefined();
   expect(find(site, { text: /5 小时剩余 91%/ })).toBeDefined();
+});
+
+// v3 详情页：模型行、主会话与子代理拆分、上下文卡片。
+
+const paneTotals = {
+  ...totals,
+  recent: [
+    { atMs: 1796009981628, group: 'main', input: 459, cacheRead: 55168, output: 420, tps: 196.1 },
+    { atMs: 1796009970000, group: 'sub', input: 100, cacheRead: 0, output: 90, tps: 90 },
+  ],
+};
+
+test('the pane shows the model, both tps calibers and the subagent split', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: {
+      hud: { status: 'ok', totals: paneTotals, quota: null, note: '', quotaNote: '' },
+      model: 'custom_provider:opencode-go/deepseek-v4.1-flash',
+    },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...paneTotals });
+      if (tool === 'provider_quota') return reply(minimaxNoKey);
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+  expect(find(site, { text: 'custom_provider:opencode-go/deepseek-v4.1-flash' })).toBeDefined();
+  expect(find(site, { text: /生成 18\.2 t\/s/ })).toBeDefined();
+  expect(find(site, { text: /端到端 9\.1 t\/s/ })).toBeDefined();
+  expect(find(site, { text: /子代理：10 次/ })).toBeDefined();
+  expect(find(site, { text: /上下文/ })).toBeDefined();
+  expect(find(site, { text: /116.1k \/ 1.00M（11\.6%）/ })).toBeDefined();
+  expect(find(site, { text: /最近 5 次调用/ })).toBeDefined();
+  expect(find(site, { text: /子/ })).toBeDefined();
+});
+
+test('the pane hides the subagent card when nothing was delegated', async () => {
+  const alone = { ...paneTotals, groups: { main: groups.main, sub: { ...groups.sub, calls: 0, output: 0 } } };
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'session-hud',
+    state: { hud: { status: 'ok', totals: alone, quota: null, note: '', quotaNote: '' }, model: 'minimax/MiniMax-M3' },
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: true, ...alone });
+      if (tool === 'provider_quota') return reply(minimaxNoKey);
+      return reply({ ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    },
+  });
+  expect(find(site, { text: /子代理：/ })).toBe(undefined);
 });

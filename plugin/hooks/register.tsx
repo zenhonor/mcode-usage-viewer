@@ -2,9 +2,11 @@ import type { Register, RenderTree } from '@minimax/mcode-plugin-extension';
 import { Box, Button, Input, Tag, Text } from '@minimax/mcode-plugin-extension/ui';
 
 import {
+  CONTEXT_LABELS,
   contextTone,
   formatClock,
   formatCount,
+  formatTime,
   formatTps,
   hitTone,
   quotaHeading,
@@ -23,6 +25,7 @@ export { state } from './state';
 
 type RecentTurn = {
   atMs: number;
+  group: 'main' | 'sub';
   input: number;
   cacheRead: number;
   output: number;
@@ -88,6 +91,15 @@ export const register: Register = (on) => {
       if (fromModel) await ctx.state.set('provider', fromModel);
     } catch {
       // Keep the previous provider; a successful quota payload still carries one.
+    }
+
+    // 详情页的模型行同样只能读 state。空模型不清掉上一次的值：绘图宁可显示旧模型，
+    // 也不要因为一次读不到就把整行抹掉。
+    try {
+      const model = String(ctx.session.model ?? '');
+      if (model) await ctx.state.set('model', model);
+    } catch {
+      // 模型行缺失不影响其它卡片；下一次激活会重写。
     }
 
     try {
@@ -183,19 +195,29 @@ export const register: Register = (on) => {
     const usageChildren: RenderTree[] = [
       Text({ key: 'usage-title', size: 'sm', weight: 'medium', children: '会话用量' }),
     ];
-    if (totals && totals.turns > 0) {
+    const model = String(ctx.state.get('model') ?? '');
+    if (model) {
+      usageChildren.push(Text({ key: 'usage-model', size: 'sm', tone: 'secondary', children: model }));
+    }
+    if (totals && totals.calls > 0) {
       usageChildren.push(
         Text({
           key: 'usage-io',
           size: 'base',
           tone: 'secondary',
-          children: `${totals.turns} 轮 · 入 ${formatCount(totals.input)}（缓存 ${formatCount(totals.cacheRead)}）· 出 ${formatCount(totals.output)}`,
+          children: `${totals.turns} 轮 · ${totals.calls} 次调用 · 入 ${formatCount(totals.input + totals.cacheRead)}（缓存 ${formatCount(totals.cacheRead)}）· 出 ${formatCount(totals.output)}`,
         }),
         Text({
           key: 'usage-rate',
           size: 'base',
           tone: 'secondary',
-          children: `缓存命中 ${Math.round(totals.hitRate)}% · ${formatTps(totals.tpsGen)} · 累计 ${Math.round(totals.decodeMs / 1000)}s`,
+          children: `缓存命中 ${Math.round(totals.hitRate)}% · 生成 ${formatTps(totals.tpsGen)} · 端到端 ${formatTps(totals.tpsE2E)}`,
+        }),
+        Text({
+          key: 'usage-dur',
+          size: 'sm',
+          tone: 'secondary',
+          children: `累计生成 ${Math.round(totals.decodeMs / 1000)}s · 请求总时长 ${Math.round(totals.requestMs / 1000)}s`,
         }),
       );
       if (hud.status === 'stale' && hud.note) {
@@ -238,6 +260,60 @@ export const register: Register = (on) => {
       usageChildren.push(
         Text({ key: 'usage-empty', size: 'base', tone: 'secondary', children: '还没有可用的用量数据' }),
       );
+    }
+
+    // 子代理一次都没跑过时整张卡片不画：没有拆分就没有「合计」可言。
+    const groupChildren: RenderTree[] = [];
+    if (totals?.groups && totals.groups.sub.calls > 0) {
+      const { main, sub } = totals.groups;
+      groupChildren.push(
+        Text({ key: 'group-title', size: 'sm', weight: 'medium', children: '主会话与子代理' }),
+        Text({
+          key: 'group-main',
+          size: 'sm',
+          tone: 'secondary',
+          children: `主会话：${main.calls} 次 · 出 ${formatCount(main.output)} · ${formatTps(main.tpsGen)}`,
+        }),
+        Text({
+          key: 'group-sub',
+          size: 'sm',
+          tone: 'secondary',
+          children: `子代理：${sub.calls} 次 · 出 ${formatCount(sub.output)} · ${formatTps(sub.tpsGen)}`,
+        }),
+        Text({
+          key: 'group-total',
+          size: 'sm',
+          tone: 'secondary',
+          children: `合计：${totals.calls} 次 · 出 ${formatCount(totals.output)} · ${formatTps(totals.tpsGen)}`,
+        }),
+      );
+    }
+
+    const contextChildren: RenderTree[] = [];
+    if (totals?.context) {
+      const usage = totals.context;
+      contextChildren.push(
+        Text({ key: 'ctx-title', size: 'sm', weight: 'medium', children: '上下文' }),
+        Text({
+          key: 'ctx-used',
+          size: 'base',
+          tone: 'secondary',
+          children: `${formatCount(usage.used)} / ${formatCount(usage.window)}（${usage.percent.toFixed(1)}%）`,
+        }),
+      );
+      // 服务器只送六种 kind；0 token 的段与界面无关，不画。
+      usage.components
+        .filter((part) => part.tokens > 0)
+        .forEach((part) => {
+          contextChildren.push(
+            Text({
+              key: `ctx-part-${part.kind}`,
+              size: 'sm',
+              tone: 'secondary',
+              children: `${CONTEXT_LABELS[part.kind] ?? part.kind} ${formatCount(part.tokens)}`,
+            }),
+          );
+        });
     }
 
     const quotaChildren: RenderTree[] = [
@@ -461,7 +537,7 @@ export const register: Register = (on) => {
 
     const recent = totals?.recent?.slice(0, 5) ?? [];
     const recentChildren: RenderTree[] = [
-      Text({ key: 'recent-title', size: 'sm', weight: 'medium', children: '最近 5 轮' }),
+      Text({ key: 'recent-title', size: 'sm', weight: 'medium', children: '最近 5 次调用' }),
     ];
     if (recent.length > 0) {
       recent.forEach((turn, index) => {
@@ -470,7 +546,7 @@ export const register: Register = (on) => {
             key: `turn-${index}`,
             size: 'sm',
             tone: 'secondary',
-            children: `${formatCount(turn.input)} 入 / ${formatCount(turn.cacheRead)} 缓存 / ${formatCount(turn.output)} 出 · ${formatTps(turn.tps)}`,
+            children: `${formatTime(turn.atMs)} · ${formatCount(turn.input)} 入 / ${formatCount(turn.cacheRead)} 缓存 / ${formatCount(turn.output)} 出 · ${formatTps(turn.tps)}${turn.group === 'sub' ? ' · 子' : ''}`,
           }),
         );
       });
@@ -487,6 +563,13 @@ export const register: Register = (on) => {
         Text({ size: 'lg', weight: 'semibold', children: '会话状态' }),
         Text({ size: 'sm', tone: 'secondary', children: '本会话的用量与当前 provider 的套餐额度。' }),
         Box({ direction: 'column', border: true, radius: 'md', padding: '4', gap: '3', children: usageChildren }),
+        // 子代理为 0 时第二张卡片整张不画；上下文没有数据时同样不画。
+        groupChildren.length > 0
+          ? Box({ direction: 'column', border: true, radius: 'md', padding: '4', gap: '2', children: groupChildren })
+          : null,
+        contextChildren.length > 0
+          ? Box({ direction: 'column', border: true, radius: 'md', padding: '4', gap: '2', children: contextChildren })
+          : null,
         // 未注册的 provider 整组隐藏，而不是画一张空卡片。
         quotaNote === 'no-provider'
           ? null
