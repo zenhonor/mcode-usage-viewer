@@ -31,9 +31,7 @@ The built-in indicator shows context usage and cache hit rate only — no genera
 
 **One row above the composer** (it sits next to the built-in indicator, it does not replace it):
 
-```text
-[context 51%]  [TPS 115.2 t/s]  [in 3.6M · out 24.1k]  [cache 97%]  [5h 91%]  [week 80%]  ⟳  ⓘ
-```
+![The status band above the composer](assets/status-band.png)
 
 - **Context usage** — prompt tokens of the latest request ÷ window size; warns at ≥70%, danger at ≥90%
 - **Generation speed** — `TPS` = `Σ output ÷ Σ decode time` (`decode_duration_ms`, excluding prefill and queueing)
