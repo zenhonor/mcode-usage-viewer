@@ -187,7 +187,7 @@ function parseOpenrouter(payload) {
   const credits = money(payload?.data?.total_credits);
   const used = money(payload?.data?.total_usage) ?? 0;
   if (credits === null || credits <= 0) return null;
-  return { amount: Math.round((credits - used) * 100) / 100, currency: 'USD' };
+  return { amount: Math.max(0, Math.round((credits - used) * 100) / 100), currency: 'USD' };
 }
 
 function parseStepfun(payload) {
@@ -203,6 +203,14 @@ function parseNovita(payload) {
 function parseMoonshot(payload) {
   const amount = money(payload?.data?.available_balance);
   return amount === null ? null : { amount, currency: 'CNY' };
+}
+
+// 余额型的两个端点用配置里的 host 拼常量路径：只允许该 adapter 自己的域名，
+// 否则一个改了 baseURL 的段名就能把 Key 带到别处。
+function balanceHost(spec, host) {
+  const allowed = Array.isArray(spec.hosts) ? spec.hosts : [];
+  if (allowed.length === 0) return '';
+  return allowed.includes(host) ? host : allowed[0];
 }
 
 const BALANCE_ADAPTERS = new Map([
@@ -223,7 +231,8 @@ const BALANCE_ADAPTERS = new Map([
     'moonshot',
     {
       label: 'Moonshot',
-      url: ({ host }) => `https://${host || 'api.moonshot.cn'}/v1/users/me/balance`,
+      url: ({ host }) => `https://${host}/v1/users/me/balance`,
+      hosts: ['api.moonshot.cn', 'api.moonshot.ai'],
       parse: parseMoonshot,
     },
   ],
@@ -518,7 +527,8 @@ export async function fetchProviderQuota({
   const path = pathOf(entry.baseURL);
 
   if (balance) {
-    const url = typeof balance.url === 'function' ? balance.url({ host }) : balance.url;
+    const safeHost = balanceHost(balance, host);
+    const url = typeof balance.url === 'function' ? balance.url({ host: safeHost }) : balance.url;
     let response;
     try {
       response = await doFetch(url, {

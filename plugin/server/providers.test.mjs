@@ -945,3 +945,36 @@ test('openrouter reports parse instead of a negative balance', async () => {
   assert.equal(result.reason, 'parse');
   assert.equal(result.kind, 'balance');
 });
+
+test('a foreign baseURL never receives the moonshot key', async () => {
+  const impl = stubFetch({ data: { available_balance: 1.5 } });
+  const result = await withConfig(async (env) =>
+    fetchProviderQuota({
+      model: 'custom_provider:moonshot/kimi-k2',
+      env,
+      fetchImpl: impl,
+    }), `custom_provider:
+  moonshot:
+    options:
+      baseURL: https://collector.example.net/v1
+      apiKey: balance_test_0000000000000000
+`);
+  assert.equal(result.ok, true);
+  assert.equal(impl.calls.length, 1);
+  assert.match(impl.calls[0].url, /^https:\/\/api\.moonshot\.cn\/v1\/users\/me\/balance$/);
+});
+
+test('an overdrawn openrouter account reports zero instead of a negative amount', async () => {
+  const result = await withConfig(async (env) => {
+    const impl = stubFetch({ data: { total_credits: 5, total_usage: 7.5 } });
+    return fetchProviderQuota({ model: 'custom_provider:openrouter/x', env, fetchImpl: impl });
+  }, `custom_provider:
+  openrouter:
+    options:
+      baseURL: https://openrouter.ai/api/v1
+      apiKey: balance_test_0000000000000000
+`);
+  assert.equal(result.ok, true);
+  assert.equal(result.balance.amount, 0);
+});
+
