@@ -32,15 +32,23 @@ MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显�
 
 ## 支持哪些 provider 的额度
 
-额度**自动识别**：插件从当前会话的模型标识（`provider/model`）推出 provider，再去查它。
+**自动识别**：插件按 `model` 前缀读 `~/.minimax/config.yaml` 里该段的 `options.baseURL`，用**域名**判断是哪一家（段名与显示名只作兜底）。你给自定义 provider 起什么名字都不影响。
 
-| provider | 额度窗口 | 额度来源 |
+**套餐型（窗口 + 百分比）**
+
+| provider | 额度窗口 | 端点 |
 | --- | --- | --- |
-| `opencode-go`（OpenCode Go 订阅） | 5 小时 / 周 / 月 | Key 自动取自 `~/.minimax/config.yaml` |
-| `zai`（Z.ai / 智谱 GLM Coding Plan） | 5 小时 / 周 / 工具调用 | 同上；档位名一并显示 |
-| `minimax`（MiniMax 套餐） | 5 小时 / 周 | 在详情页填一次订阅 Key（`sk-…` / `sk-cp-…`） |
+| MiniMax（含 `minimax` 与 `custom_provider`） | 5 小时 / 周 | `token_plan/remains` 与 `openplatform/coding_plan/remains`，两个都试 |
+| 智谱 / Z.ai coding plan（`open.bigmodel.cn`、`api.z.ai`） | 5 小时 / 周 / 工具 | `/api/monitor/usage/quota/limit`；国内站用裸 Key，国际站用 Bearer |
+| Kimi 编程套餐（`api.kimi.com`） | 5 小时 / 7 天 / 月 | `/coding/v1/usages`，新老两套字段都认 |
+| OpenCode Go（`opencode.ai` 的 `/zen/go` 或 `/inference/go`） | 5 小时 / 周 / 月 | `/zen/go/v1/usage` 与 `/inference/go/v1/usage` |
+| 小米 MiMo Token Plan | 套餐窗口 | `/v1/platform/token_plan`（形态未实测，认不出就隐藏） |
 
-未登记的 provider 不会显示额度段，也不会报错 —— 它就安静地不出现。
+**余额型（只有金额）**
+
+DeepSeek、SiliconFlow、OpenRouter、StepFun、Novita、Moonshot。状态条显示「余额 ¥/＄金额」，详情页给出币种与查询时间。
+
+**明确不做**：Claude / Codex / Gemini 的订阅额度（只能 OAuth 登录态）、智谱团队版（要组织与项目头）、火山方舟（AK/SK 签名）、ZenMux（要用户自填 base_url，与「主机名写死」冲突）。未登记的 provider 不会显示额度段，也不会报错。
 
 ## 状态与降级
 
