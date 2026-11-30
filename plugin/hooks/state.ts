@@ -1,7 +1,5 @@
 import { defineState } from '@minimax/mcode-plugin-extension';
 
-import { EMPTY_UPDATE } from './update';
-
 export const state = defineState({
   hud: {
     default: {
@@ -21,7 +19,22 @@ export const state = defineState({
   // 写一次，之后每次 `provider_quota` 结果（成功或失败）都会覆盖它。
   // 绘图只能读 state，不能读 `ctx.session`，所以详情页判断「是否显示 MiniMax Key 表单」要靠它。
   provider: { default: '' },
-  update: { default: { ...EMPTY_UPDATE } },
+  // 更新卡片：host 要求 `defineState` 的默认值必须是字面量（`{ ...EMPTY_UPDATE }` 会被拒），
+  // 所以这里手写一份与 `update.ts` 的 `EMPTY_UPDATE` 相同的字段和取值；改一边要同步另一边。
+  update: {
+    default: {
+      status: 'idle',
+      current: '',
+      running: '',
+      latest: '',
+      notes: '',
+      checkedAt: 0,
+      autoCheck: true,
+      devMode: false,
+      backupVersion: '',
+      reason: '',
+    },
+  },
 });
 
 declare module '@minimax/mcode-plugin-extension' {
