@@ -213,6 +213,27 @@ test('provider_quota reports no-provider without a key or a network call', async
   }
 });
 
+test('provider_quota keeps the v3 shape for an unregistered custom provider', async () => {
+  const dataDir = freshConfigDir();
+  try {
+    // `custom_provider:` is source-qualified, so `detectProvider` keeps the prefix and the
+    // registry misses. The v3 fields must still be present and empty, not missing: the hook
+    // reads `kind` to pick a panel and would otherwise fall back to a plan layout.
+    const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'provider_quota', arguments: { model: 'custom_provider:nobody/model' } } },
+    ]);
+    const payload = toolPayload(replies[0]);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.reason, 'no-provider');
+    assert.equal(payload.provider, 'custom_provider:nobody');
+    assert.equal(payload.kind, null);
+    assert.equal(payload.adapter, '');
+    assert.equal(payload.label, '');
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('provider_quota reports no-key when config.yaml holds no usable key', async () => {
   const dataDir = freshConfigDir();
   try {

@@ -18,7 +18,8 @@ const TOOLS = [
   },
   {
     name: 'provider_quota',
-    description: 'Remaining plan quota for the provider that serves the given source-qualified model.',
+    description:
+      'Remaining plan quota (kind=plan, windows of percentages) or account balance (kind=balance, amount plus currency) for the provider that serves the given source-qualified model.',
     inputSchema: {
       type: 'object',
       properties: { model: { type: 'string' } },
