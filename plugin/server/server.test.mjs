@@ -50,6 +50,10 @@ function toolPayload(reply) {
   return JSON.parse(reply.result.content[0].text);
 }
 
+function configPayload(overrides = {}) {
+  return { ok: true, hasKey: false, keyHint: '', region: 'cn', autoCheck: true, ...overrides };
+}
+
 function byId(replies) {
   return new Map(replies.map((reply) => [reply.id, reply]));
 }
@@ -69,7 +73,16 @@ test('answers initialize, lists tools and returns session stats', async () => {
 
     assert.equal(replies[0].result.serverInfo.name, 'hud');
     const names = replies[1].result.tools.map((tool) => tool.name);
-    assert.deepEqual([...names].sort(), ['get_config', 'provider_quota', 'session_stats', 'set_config']);
+    assert.deepEqual([...names].sort(), [
+      'check_update',
+      'get_config',
+      'install_update',
+      'provider_quota',
+      'rollback_update',
+      'session_stats',
+      'set_config',
+      'update_status',
+    ]);
 
     const payload = JSON.parse(replies[2].result.content[0].text);
     assert.equal(payload.ok, true);
@@ -129,10 +142,10 @@ test('get_config starts empty and set_config stores a masked key', async () => {
     ]);
     const repliesById = byId(replies);
 
-    assert.deepEqual(toolPayload(repliesById.get(1)), { ok: true, hasKey: false, keyHint: '', region: 'cn' });
+    assert.deepEqual(toolPayload(repliesById.get(1)), configPayload());
 
     const saved = toolPayload(repliesById.get(2));
-    assert.deepEqual(saved, { ok: true, hasKey: true, keyHint: 'sk-cp-…mnop', region: 'global' });
+    assert.deepEqual(saved, configPayload({ hasKey: true, keyHint: 'sk-cp-…mnop', region: 'global' }));
     assert.ok(!saved.keyHint.includes('abcdefghij'));
 
     assert.deepEqual(toolPayload(repliesById.get(3)), saved);
@@ -160,10 +173,12 @@ test('set_config with only a region keeps the stored key', async () => {
     assert.equal(moved.hasKey, true, 'a region-only call must not clear the stored key');
     assert.equal(moved.region, 'global');
     assert.equal(moved.keyHint, stored.keyHint);
+    assert.equal(moved.autoCheck, true);
 
     const after = toolPayload(repliesById.get(3));
     assert.equal(after.hasKey, true);
     assert.equal(after.region, 'global');
+    assert.equal(after.autoCheck, true);
 
     const onDisk = JSON.parse(readFileSync(configFile, 'utf8'));
     assert.equal(onDisk.keys.minimax, key);
@@ -184,7 +199,7 @@ test('set_config clears the stored key only for an explicit empty string', async
     const repliesById = byId(replies);
     assert.equal(toolPayload(repliesById.get(1)).hasKey, true);
 
-    const cleared = { ok: true, hasKey: false, keyHint: '', region: 'cn' };
+    const cleared = configPayload();
     assert.deepEqual(toolPayload(repliesById.get(2)), cleared);
     assert.deepEqual(toolPayload(repliesById.get(3)), cleared);
   } finally {
@@ -316,6 +331,39 @@ test('get_config and provider_quota answer an unreadable config with the io shap
     assert.deepEqual(toolPayload(repliesById.get(2)), { ok: false, reason: 'io' });
     assert.equal(repliesById.get(1).result.isError, undefined);
     assert.equal(repliesById.get(2).result.isError, undefined);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('update_status reports the installed version and dev mode', async () => {
+  const dataDir = freshConfigDir();
+  try {
+    const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'update_status', arguments: {} } },
+    ]);
+    const payload = toolPayload(replies[0]);
+    assert.equal(payload.ok, true);
+    assert.equal(payload.currentVersion, JSON.parse(readFileSync(join(PACKAGE_ROOT, '.minimax-plugin', 'plugin.json'), 'utf8')).version);
+    assert.equal(typeof payload.devMode, 'boolean');
+    assert.equal(payload.autoCheck, true);
+    assert.equal(payload.backup, null);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('set_config stores the auto-check switch', async () => {
+  const dataDir = freshConfigDir();
+  try {
+    const replies = await handshake({ MINIMAX_DATA_DIR: dataDir }, [
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'set_config', arguments: { autoCheck: false } } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_config', arguments: {} } },
+    ]);
+    const repliesById = byId(replies);
+    assert.equal(toolPayload(repliesById.get(1)).autoCheck, false);
+    assert.equal(toolPayload(repliesById.get(2)).autoCheck, false);
+    assert.equal(toolPayload(repliesById.get(2)).hasKey, false);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
