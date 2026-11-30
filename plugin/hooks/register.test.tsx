@@ -1065,3 +1065,42 @@ test('an installed but unloaded version asks for a restart', async () => {
   expect(find(site, { text: '待重启' })).toBeDefined();
   expect(find(site, { key: 'update-restart' })).toBeDefined();
 });
+
+// 详情页的「版本与更新」卡片：状态条只挂一个 Tag，安装、回滚、检查与开关都在这一张卡里。
+
+test('the pane card shows an available release and its notes', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp(availableUpdate),
+  });
+  expect(find(site, { text: '最新 v0.2.0' })).toBeDefined();
+  expect(find(site, { text: '- 新增版本管理' })).toBeDefined();
+  expect(find(site, { key: 'install-update' })).toBeDefined();
+  expect(find(site, { key: 'check-update' })).toBeDefined();
+});
+
+test('dev mode hides install and explains why', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp({ ...availableUpdate, devMode: true }),
+  });
+  expect(find(site, { text: '开发预览不参与自动更新' })).toBeDefined();
+  expect(find(site, { key: 'install-update' })).toBe(undefined);
+});
+
+test('a backup surfaces the rollback button', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp({ ...availableUpdate, currentVersion: '0.2.0', available: false, latest: { version: '0.2.0', notes: '', publishedAt: '' }, backup: { version: '0.1.2' } }),
+  });
+  expect(find(site, { key: 'rollback-update' })).toBeDefined();
+});
