@@ -76,3 +76,19 @@ test('install and rollback move the installed version, not the running one', () 
   expect(rolled.status).toBe('available');
   expect(rolled.current).toBe('0.1.2');
 });
+
+test('a missing payload fails with the default reason instead of throwing', () => {
+  for (const data of [undefined, null]) {
+    const checked = updateAfterCheck(EMPTY_UPDATE, data);
+    expect(checked.status).toBe('failed');
+    expect(checked.reason).toBe('network');
+
+    const installed = updateAfterInstall(EMPTY_UPDATE, data);
+    expect(installed.status).toBe('failed');
+    expect(installed.reason).toBe('io');
+
+    const rolledBack = updateAfterRollback(EMPTY_UPDATE, data);
+    expect(rolledBack.status).toBe('failed');
+    expect(rolledBack.reason).toBe('io');
+  }
+});

@@ -63,7 +63,7 @@ export function updateChecking(state: UpdateState): UpdateState {
 }
 
 export function updateAfterCheck(state: UpdateState, data: any): UpdateState {
-  if (!data?.ok) return { ...state, status: 'failed', reason: text(data.reason) || 'network' };
+  if (!data?.ok) return { ...state, status: 'failed', reason: text(data?.reason) || 'network' };
   return {
     ...state,
     status: data.available ? 'available' : 'current',
@@ -80,7 +80,7 @@ export function updateInstalling(state: UpdateState): UpdateState {
 }
 
 export function updateAfterInstall(state: UpdateState, data: any): UpdateState {
-  if (!data?.ok) return { ...state, status: 'failed', reason: text(data.reason) || 'io' };
+  if (!data?.ok) return { ...state, status: 'failed', reason: text(data?.reason) || 'io' };
   const installed = text(data.installedVersion) || state.latest;
   return {
     ...state,
@@ -97,7 +97,7 @@ export function updateRollingBack(state: UpdateState): UpdateState {
 }
 
 export function updateAfterRollback(state: UpdateState, data: any): UpdateState {
-  if (!data?.ok) return { ...state, status: 'failed', reason: text(data.reason) || 'io' };
+  if (!data?.ok) return { ...state, status: 'failed', reason: text(data?.reason) || 'io' };
   const restored = text(data.restoredVersion) || state.backupVersion;
   return {
     ...state,
