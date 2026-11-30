@@ -174,7 +174,7 @@ Install the MiniMax Code plugin mcode-usage-viewer on this machine:
 
 ### Update
 
-After a successful automatic check the plugin does not request again for 24 hours; a failure retries after 15 minutes. When a new version exists, the band above the composer shows a `新版 x.y.z` tag and the last card on the detail page, "Version and update", offers the release notes plus `安装` (install) and `回滚` (roll back) buttons. The current version is backed up before installing; a failed write restores the previous version.
+After a successful automatic check the plugin does not request again for 24 hours; after a failure automatic checks are skipped for 15 minutes and retried at the next session start (there is no in-session retry timer). `检查更新` (check for updates) requests immediately and is not affected by that backoff. When a new version exists, the band above the composer shows a `新版 x.y.z` tag and the last card on the detail page, "Version and update", offers the release notes plus `安装` (install) and `回滚` (roll back) buttons. The current version is backed up before installing; a failed write restores the previous version.
 
 - Automatic checks are on by default and can be turned off on the detail page; when off, `检查更新` (check for updates) still works manually.
 - After installing, restart MiniMax Code to load the new code; whether reopening a local session alone is enough depends on host caching.
@@ -210,7 +210,7 @@ Only the **MiniMax plan quota** needs a subscription key (`sk-…` or `sk-cp-…
 - A provider key is read from `~/.minimax/config.yaml` for the **current provider only**, and is sent to that provider's own quota endpoint only; host names are hard-coded constants. Providers with regional sites (SiliconFlow / Moonshot) pick among their own whitelisted hosts; the configured `baseURL` is used for identification only and is never requested directly
 - The MiniMax subscription key is stored in `~/.minimax/v2/plugin-data/mcode-usage-viewer/config.json` (owner-readable) and is only ever displayed masked
 - No key ever reaches logs, error messages, toasts, UI text or the conversation body
-- A successful automatic update check makes no further GitHub request for 24 hours and only fetches the public version files; a failure retries after 15 minutes, and `检查更新` (check for updates) requests immediately. Requests carry no key, conversation content or user identifier (GitHub can see the request IP). It can be turned off on the detail page.
+- A successful automatic update check makes no further GitHub request for 24 hours; after a failure automatic checks are skipped for 15 minutes and retried at the next session start, while `检查更新` (check for updates) requests immediately. It only fetches the public version files, and requests carry no key, conversation content or user identifier (GitHub can see the request IP). It can be turned off on the detail page.
 
 ## Known limitations
 
@@ -252,6 +252,7 @@ mcode-usage-viewer/
     ├── hooks/             # UI and wiring (reads state only, no requests)
     │   ├── register.tsx   #   status band + detail page + hook wiring
     │   ├── update.ts      #   pure update-flow transitions
+    │   ├── update.test.tsx #  update transition unit tests
     │   ├── hud.ts         #   pure state transitions (unit-testable)
     │   ├── format.ts      #   pure formatting and thresholds
     │   ├── state.ts       #   defineState
@@ -275,6 +276,8 @@ extension { "action": "test", "pluginId": "mcode-usage-viewer" }
 
 # Backend (zero deps, plain node:test)
 cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.test.mjs config.test.mjs version.test.mjs updater.test.mjs server.test.mjs
+# Release build (back at the repository root)
+cd ../.. && node --test scripts/build-release.test.mjs
 ```
 
 **Conventions** (worth knowing before editing)

@@ -93,9 +93,10 @@ test('checks the latest release and caches success for 24 hours', async () => {
   }
 });
 
-test('backs off failures for 15 minutes and keeps the last good latest', async () => {
+test('backs off automatic failures for 15 minutes but a forced check retries at once', async () => {
   const root = makePackage();
   const { dir, env } = makeEnv();
+  const DAY = 24 * 60 * 60 * 1000;
   let calls = 0;
   let fail = false;
   const fetchImpl = async () => {
@@ -106,16 +107,55 @@ test('backs off failures for 15 minutes and keeps the last good latest', async (
   try {
     await checkForUpdate({ root, env, fetchImpl, now: 1_000_000 });
     fail = true;
-    const failed = await checkForUpdate({ root, env, fetchImpl, now: 1_000_000 + 60_000, force: true });
+    // 成功缓存已经过期，这次失败才会落到失败退避上。
+    const failed = await checkForUpdate({ root, env, fetchImpl, now: 1_000_000 + DAY + 60_000, force: true });
     assert.equal(failed.ok, false);
     assert.equal(failed.reason, 'network');
     assert.equal(failed.latestVersion, '0.2.0');
     assert.equal(calls, 2);
 
-    const backedOff = await checkForUpdate({ root, env, fetchImpl, now: 1_000_000 + 120_000, force: true });
+    // 自动检查仍吃退避：15 分钟内不再发请求。
+    const backedOff = await checkForUpdate({ root, env, fetchImpl, now: 1_000_000 + DAY + 120_000 });
     assert.equal(backedOff.ok, false);
     assert.equal(backedOff.reason, 'network');
+    assert.equal(backedOff.latestVersion, '0.2.0');
     assert.equal(calls, 2);
+
+    // 用户点「检查更新」是 force：退避不能让按钮变成 15 分钟的摆设。
+    const retried = await checkForUpdate({ root, env, fetchImpl, now: 1_000_000 + DAY + 180_000, force: true });
+    assert.equal(retried.ok, false);
+    assert.equal(retried.reason, 'network');
+    assert.equal(calls, 3);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('installs the cached latest without another version check', async () => {
+  const root = makePackage('0.1.2');
+  const { dir, env } = makeEnv();
+  const now = 2_000_000;
+  // 上一次检查成功缓存了 0.2.0，随后一次自动检查失败：15 分钟退避窗口还没过。
+  mkdirSync(dirname(updateStatePath(env)), { recursive: true });
+  writeFileSync(updateStatePath(env), JSON.stringify({
+    lastSuccessAt: now - 120_000,
+    lastAttemptAt: now - 60_000,
+    latest: { schemaVersion: 1, version: '0.2.0', notes: '- new', publishedAt: '2026-11-30' },
+    lastError: 'network',
+  }));
+  const fetchImpl = async (url) => {
+    // 安装不该再查一遍版本：缓存已经给出了用户确认的那一版。
+    if (String(url).endsWith('/version.json')) throw new Error('must not re-check before installing');
+    if (String(url).endsWith('/update.json')) return jsonResponse(releaseBundle());
+    return new Response('', { status: 404 });
+  };
+  try {
+    const result = await installUpdate({ root, env, fetchImpl, now });
+    assert.equal(result.ok, true);
+    assert.equal(result.installedVersion, '0.2.0');
+    assert.equal(result.backupVersion, '0.1.2');
+    assert.equal(read(join(root, '.minimax-plugin', 'plugin.json')), JSON.stringify({ version: '0.2.0' }));
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
@@ -225,6 +265,82 @@ test('a write failure restores the previous files', async () => {
     assert.equal(result.reason, 'io');
     assert.equal(result.restored, true);
     assert.equal(read(join(root, 'server', 'hud-server.mjs')), '// old version');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a write failure whose restore also fails reports restored:false', async () => {
+  const root = makePackage('0.1.2');
+  const { dir, env } = makeEnv();
+  mkdirSync(join(root, 'server'), { recursive: true });
+  writeFileSync(join(root, 'server', 'hud-server.mjs'), '// old version');
+  try {
+    const result = await installUpdate({
+      root,
+      env,
+      fetchImpl: releaseFetch(),
+      now: 2_000_000,
+      writeFiles: () => {
+        writeFileSync(join(root, 'server', 'hud-server.mjs'), '// half written');
+        // 备份清单没了就无法恢复：界面必须提示重跑安装脚本，不能谎报「已恢复」。
+        rmSync(join(backupDir(env), 'meta.json'));
+        throw new Error('boom');
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'io');
+    assert.equal(result.restored, false);
+    assert.equal(read(join(root, 'server', 'hud-server.mjs')), '// half written');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an up-to-date release reports already-current without downloading a manifest', async () => {
+  const root = makePackage('0.1.2');
+  const { dir, env } = makeEnv();
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(String(url));
+    if (String(url).endsWith('/version.json')) {
+      return jsonResponse({ schemaVersion: 1, version: '0.1.2', notes: '', publishedAt: '' });
+    }
+    return jsonResponse(releaseBundle());
+  };
+  try {
+    const result = await installUpdate({ root, env, fetchImpl, now: 2_000_000 });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'already-current');
+    assert.equal(urls.some((url) => url.endsWith('/update.json')), false);
+    assert.equal(read(join(root, '.minimax-plugin', 'plugin.json')), JSON.stringify({ version: '0.1.2' }));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a newer version without a published manifest reports no-release', async () => {
+  const root = makePackage('0.1.2');
+  const { dir, env } = makeEnv();
+  try {
+    const result = await installUpdate({
+      root,
+      env,
+      now: 2_000_000,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith('/version.json')) {
+          return jsonResponse({ schemaVersion: 1, version: '0.2.0', notes: '', publishedAt: '' });
+        }
+        return new Response('', { status: 404 });
+      },
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'no-release');
+    assert.equal(result.restored, undefined);
+    assert.equal(read(join(root, '.minimax-plugin', 'plugin.json')), JSON.stringify({ version: '0.1.2' }));
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });
@@ -362,6 +478,37 @@ test('a hostile backup entry refuses to restore outside the package', () => {
     assert.equal(restoreFromBackup({ root, env }), false);
     assert.equal(existsSync(join(dirname(root), 'escape')), false);
     assert.equal(read(join(root, '.minimax-plugin', 'plugin.json')), JSON.stringify({ version: '0.1.2' }));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a backup manifest without a file list counts as no backup', () => {
+  const root = makePackage('0.1.2');
+  const { dir, env } = makeEnv();
+  try {
+    mkdirSync(backupDir(env), { recursive: true });
+    writeFileSync(join(backupDir(env), 'meta.json'), JSON.stringify({ schemaVersion: 1, version: '0.1.0', at: 0 }));
+    assert.equal(rollbackUpdate({ root, env, now: 2_000_000 }).reason, 'no-backup');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a backup of the same release is a no-op even when the version string differs', () => {
+  const root = makePackage('0.1.2');
+  const { dir, env } = makeEnv();
+  try {
+    mkdirSync(backupDir(env), { recursive: true });
+    writeFileSync(join(backupDir(env), 'meta.json'), JSON.stringify({
+      schemaVersion: 1,
+      version: '0.1.2+build.7',
+      at: 0,
+      files: ['.minimax-plugin/plugin.json'],
+    }));
+    assert.equal(rollbackUpdate({ root, env, now: 2_000_000 }).reason, 'no-op');
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });

@@ -91,6 +91,9 @@ export function isInstalledPackage(root, env = process.env) {
 export function readBackup(env = process.env) {
   const meta = readJson(join(backupDir(env), 'meta.json'), null);
   if (!meta || typeof meta !== 'object' || !parseVersion(meta.version)) return null;
+  // A manifest without a file list cannot restore anything; treating it as a backup would
+  // report `io` instead of the honest `no-backup`.
+  if (!Array.isArray(meta.files)) return null;
   return meta;
 }
 
@@ -144,7 +147,9 @@ export async function checkForUpdate({
   if (!force && cached && Number.isFinite(state.lastSuccessAt) && now - state.lastSuccessAt < CHECK_TTL_MS) {
     return resultFromCache(currentVersion, cached, state, true);
   }
-  if (Number.isFinite(state.lastAttemptAt) && now - state.lastAttemptAt < FAIL_TTL_MS && state.lastError) {
+  // `force` means the user asked: an explicit check must not sit behind the failure backoff,
+  // otherwise a single failed check blocks the retry button for 15 minutes.
+  if (!force && Number.isFinite(state.lastAttemptAt) && now - state.lastAttemptAt < FAIL_TTL_MS && state.lastError) {
     return { ...resultFromCache(currentVersion, cached, state, true), ok: false, reason: state.lastError };
   }
 
@@ -263,22 +268,33 @@ export async function installUpdate({
   if (!lock.ok) return { ok: false, reason: lock.reason };
 
   try {
-    const currentVersion = readCurrentVersion(root);
-    if (!currentVersion) return { ok: false, reason: 'io' };
+    const status = readUpdateStatus({ root, env, now });
+    if (!status.ok) return { ok: false, reason: status.reason || 'io' };
+    const currentVersion = status.currentVersion;
 
-    const checked = await checkForUpdate({ root, env, fetchImpl, now, force: false });
-    if (!checked.ok) return { ok: false, reason: checked.reason };
-    if (!checked.available) return { ok: false, reason: 'already-current' };
+    // The cached latest is the release the card is showing: install it directly. Re-checking
+    // first would let a transient failure (or the 15-minute failure backoff) block an install
+    // the user already confirmed. Only an empty cache costs a forced check.
+    let latestVersion = status.available && status.latest ? status.latest.version : '';
+    if (!latestVersion) {
+      const checked = await checkForUpdate({ root, env, fetchImpl, now, force: true });
+      if (!checked.ok) return { ok: false, reason: checked.reason };
+      if (!checked.available) return { ok: false, reason: 'already-current' };
+      latestVersion = checked.latestVersion;
+    }
 
     let response;
     try {
-      response = await fetchImpl(updateUrl(checked.latestVersion), {
+      response = await fetchImpl(updateUrl(latestVersion), {
         headers: { 'User-Agent': USER_AGENT },
         cache: 'no-store',
         signal: AbortSignal.timeout(20000),
       });
     } catch (error) {
-      return { ok: false, reason: error?.name === 'TimeoutError' ? 'timeout' : 'network' };
+      return {
+        ok: false,
+        reason: error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'network',
+      };
     }
     if (response.status === 404) return { ok: false, reason: 'no-release' };
     if (!response.ok) return { ok: false, reason: 'network' };
@@ -289,7 +305,7 @@ export async function installUpdate({
     } catch {
       return { ok: false, reason: 'verify' };
     }
-    const manifest = validateUpdateManifest(raw, checked.latestVersion);
+    const manifest = validateUpdateManifest(raw, latestVersion);
     if (!manifest.ok) return { ok: false, reason: manifest.reason };
     if (compareVersions(manifest.version, currentVersion) <= 0) return { ok: false, reason: 'already-current' };
 
@@ -328,7 +344,9 @@ export function rollbackUpdate({ root, env = process.env, now = Date.now() } = {
     const currentVersion = readCurrentVersion(root);
     const meta = readBackup(env);
     if (!meta) return { ok: false, reason: 'no-backup' };
-    if (meta.version === currentVersion) return { ok: false, reason: 'no-op' };
+    // Compare by SemVer precedence, not by string: build metadata or spelling differences must
+    // not offer a rollback that changes nothing.
+    if (compareVersions(meta.version, currentVersion) === 0) return { ok: false, reason: 'no-op' };
     if (!restoreFromBackup({ root, env })) return { ok: false, reason: 'io' };
     return { ok: true, restoredVersion: meta.version, backupVersion: meta.version };
   } finally {

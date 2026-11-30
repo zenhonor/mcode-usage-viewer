@@ -25,6 +25,7 @@ test('updateAfterStatus separates running and installed versions', () => {
   expect(same.status).toBe('current');
   expect(same.current).toBe('0.2.0');
   expect(same.running).toBe('0.2.0');
+  expect(same.available).toBe(false);
 
   const pending = updateAfterStatus(EMPTY_UPDATE, {
     ok: true,
@@ -52,14 +53,20 @@ test('updateAfterCheck makes a newer release actionable', () => {
   expect(next.status).toBe('available');
   expect(next.latest).toBe('0.2.0');
   expect(next.notes).toBe('- new');
+  expect(next.available).toBe(true);
 });
 
 test('a failed check keeps the last actionable data', () => {
-  const next = updateAfterCheck({ ...EMPTY_UPDATE, latest: '0.2.0', status: 'available' }, { ok: false, reason: 'network' });
+  const next = updateAfterCheck(
+    { ...EMPTY_UPDATE, latest: '0.2.0', status: 'available', available: true },
+    { ok: false, reason: 'network' },
+  );
   expect(next.status).toBe('failed');
   expect(next.latest).toBe('0.2.0');
   expect(next.reason).toBe('network');
   expect(next.failedAction).toBe('check');
+  // 失败的检查只说明「这次没问到」，缓存里的更新包仍然可装。
+  expect(next.available).toBe(true);
 });
 
 test('install and rollback move the installed version, not the running one', () => {
@@ -71,6 +78,8 @@ test('install and rollback move the installed version, not the running one', () 
   expect(installed.status).toBe('installed');
   expect(installed.current).toBe('0.2.0');
   expect(installed.running).toBe('0.1.2');
+  // 装的就是当前新版：不再提供第二次安装。
+  expect(installed.available).toBe(false);
 
   const rolled = updateAfterRollback({ ...installed, latest: '0.2.0' }, {
     ok: true,
@@ -79,6 +88,13 @@ test('install and rollback move the installed version, not the running one', () 
   });
   expect(rolled.status).toBe('available');
   expect(rolled.current).toBe('0.1.2');
+  // 回滚到旧版之后，缓存里的 0.2.0 又变成「可安装」。
+  expect(rolled.available).toBe(true);
+  const rolledToLatest = updateAfterRollback(
+    { ...installed, latest: '0.2.0', available: true },
+    { ok: true, restoredVersion: '0.2.0', backupVersion: '0.2.0' },
+  );
+  expect(rolledToLatest.available).toBe(false);
 });
 
 test('a missing payload fails with the default reason instead of throwing', () => {

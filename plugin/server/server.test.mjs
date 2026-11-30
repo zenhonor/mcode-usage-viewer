@@ -72,6 +72,12 @@ test('answers initialize, lists tools and returns session stats', async () => {
     ]);
 
     assert.equal(replies[0].result.serverInfo.name, 'hud');
+    // The handshake must advertise the packaged version, not a hardcoded one: the whole
+    // update flow trusts plugin.json as the single source of the installed version.
+    assert.equal(
+      replies[0].result.serverInfo.version,
+      JSON.parse(readFileSync(join(PACKAGE_ROOT, '.minimax-plugin', 'plugin.json'), 'utf8')).version,
+    );
     const names = replies[1].result.tools.map((tool) => tool.name);
     assert.deepEqual([...names].sort(), [
       'check_update',

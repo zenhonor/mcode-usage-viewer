@@ -174,7 +174,7 @@ Copy-Item -Recurse -Force ".\mcode-usage-viewer\plugin" "$env:USERPROFILE\.minim
 
 ### 更新
 
-自动检查成功后 24 小时内不重复请求；失败会在 15 分钟后重试。发现新版时，输入框上方的状态条会出现 `新版 x.y.z` 标签，详情页最后一张「版本与更新」卡片给出更新说明、`安装` 与 `回滚` 按钮。安装前会自动备份当前版本，写入失败会恢复原版本。
+自动检查在成功后 24 小时内不重复请求；失败后 15 分钟内跳过自动检查（没有会话内重试），下次启动会话时再试。手动点「检查更新」会立即请求，不受这条退避限制。发现新版时，输入框上方的状态条会出现 `新版 x.y.z` 标签，详情页最后一张「版本与更新」卡片给出更新说明、`安装` 与 `回滚` 按钮。安装前会自动备份当前版本，写入失败会恢复原版本。
 
 - 自动检查默认开启，可在详情页关闭；关闭后仍可手动点「检查更新」。
 - 安装完成后需要重启 MiniMax Code 才会加载新代码；只重开一个本地会话是否生效取决于宿主缓存。
@@ -210,7 +210,7 @@ extension { "action": "preview", "pluginId": "mcode-usage-viewer", "sourcePath":
 - provider 的 Key 只从 `~/.minimax/config.yaml` 读取**当前 provider 的那一把**，并且只发给该 provider 自己的额度端点；主机名是写死的常量；SiliconFlow / Moonshot 这类有国际站的，只在该家的白名单域名之间选，配置里的 `baseURL` 只用来识别，不直接作为请求地址
 - MiniMax 订阅 Key 存在 `~/.minimax/v2/plugin-data/mcode-usage-viewer/config.json`（属主可读），界面只显示掩码
 - 任何 Key 都不会进入日志、错误信息、toast、界面文本或会话正文
-- 自动检查更新成功后 24 小时内不再向 GitHub 发请求，只取公开的版本文件；失败会在 15 分钟后重试，手动点「检查更新」会立即请求。请求不带 Key、会话内容或用户标识（GitHub 可见请求 IP）。可在详情页关闭。
+- 自动检查更新成功后 24 小时内不再向 GitHub 发请求；发生失败后 15 分钟内跳过自动检查，下次启动会话时重试；手动点「检查更新」会立即请求。只取公开的版本文件，请求不带 Key、会话内容或用户标识（GitHub 可见请求 IP）。可在详情页关闭。
 
 ## 已知限制
 
@@ -252,6 +252,7 @@ mcode-usage-viewer/
     ├── hooks/             # 界面与接线（只读 state，不发请求）
     │   ├── register.tsx   #   状态条层 + 详情页 + 钩子接线
     │   ├── update.ts      #   更新流程的纯状态转换
+    │   ├── update.test.tsx #   更新状态转换单测
     │   ├── hud.ts         #   纯状态转换（可直接单测）
     │   ├── format.ts      #   纯格式化与阈值
     │   ├── state.ts       #   defineState
@@ -275,6 +276,8 @@ extension { "action": "test", "pluginId": "mcode-usage-viewer" }
 
 # 后端（零依赖，纯 node:test）
 cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.test.mjs config.test.mjs version.test.mjs updater.test.mjs server.test.mjs
+# 发布构建（回到仓库根目录）
+cd ../.. && node --test scripts/build-release.test.mjs
 ```
 
 **约定**（改代码前值得知道）

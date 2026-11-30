@@ -62,7 +62,7 @@ function reasonText(code: string): string {
   if (code === 'db-busy') return '会话数据库正忙';
   if (code === 'unsupported-runtime') return '当前运行时不受支持';
   if (code === 'parse') return '数据格式无法解析';
-  if (code === 'io') return '配置文件读写出错';
+  if (code === 'io') return '文件读写出错';
   if (code === 'mcp') return 'MCP 调用失败';
   if (code === 'timeout') return '检查超时';
   if (code === 'verify') return '更新包校验失败';
@@ -658,12 +658,13 @@ export const register: Register = (on) => {
       }));
     }
 
-    // 一行说清「当前状态」：检查中、开发预览、有新版、检查失败、已是最新。
+    // 一行说清「当前状态」：检查中、开发预览、失败、有新版、已是最新。
+    // `failed` 排在 `available` 前面：检查失败但缓存里还有更新包时，既要报失败，又要留住安装入口。
     let latestLine = '尚未检查';
     if (update.status === 'checking') latestLine = '正在检查更新…';
     else if (update.devMode) latestLine = '开发预览不参与自动更新';
-    else if (update.status === 'available' && update.latest) latestLine = `最新 v${update.latest}`;
     else if (update.status === 'failed') latestLine = `${updateFailureLabel(update.failedAction)}（${reasonText(update.reason)}）`;
+    else if (update.available && update.latest) latestLine = `最新 v${update.latest}`;
     else if (update.latest) latestLine = `已是最新（v${update.latest}）`;
     updateChildren.push(Text({ key: 'update-latest', size: 'base', tone: 'secondary', children: latestLine }));
     if (update.checkedAt) {
@@ -671,7 +672,7 @@ export const register: Register = (on) => {
     }
     // 更新说明来自发布页，长度不受控：只画前 800 字，卡片不能被一段长文本撑开。
     // 截断时必须留下省略号，否则用户以为发布说明就这么短。
-    if (update.status === 'available' && update.notes) {
+    if (update.available && update.notes) {
       const notes = update.notes.length > 800 ? `${update.notes.slice(0, 800)}…` : update.notes;
       updateChildren.push(Text({ key: 'update-notes', size: 'sm', tone: 'secondary', children: notes }));
     }
@@ -709,7 +710,8 @@ export const register: Register = (on) => {
     ];
 
     // 开发预览自己就是源码，不安装也不回滚；只有真发布版才给这两个按钮。
-    if (!update.devMode && update.status === 'available' && update.latest) {
+    // 条件只看 `available`：一次失败的检查会把 status 变成 failed，但缓存里的新版照样能装。
+    if (!update.devMode && update.available && update.latest) {
       updateButtons.push(Button({
         key: 'install-update',
         label: `安装 v${update.latest}`,
@@ -718,10 +720,13 @@ export const register: Register = (on) => {
           const before = ctx.state.get('update') as UpdateState;
           await ctx.state.set('update', updateInstalling(before));
           let data: any;
+          // MCP 调用本身失败（多半是宿主超时）时，服务端可能仍在写文件：不能声称「未改动文件」。
+          let interrupted = false;
           try {
             data = payloadOf(await ctx.mcp.call('hud', 'install_update', {}));
           } catch {
             data = { ok: false, reason: 'mcp' };
+            interrupted = true;
           }
           const current = ctx.state.get('update') as UpdateState;
           await ctx.state.set('update', updateAfterInstall(current, data));
@@ -738,6 +743,8 @@ export const register: Register = (on) => {
           // 三种失败要说清文件动了没有：换文件失败时可能是「已恢复」或「恢复也失败」。
           if (data?.ok) {
             await ctx.ui.toast(`已更新到 v${String(data?.installedVersion ?? '') || update.latest}，重启 MiniMax Code 后生效`);
+          } else if (interrupted) {
+            await ctx.ui.toast('更新请求超时或中断，请用「检查更新」确认结果');
           } else if (data?.restored === false) {
             await ctx.ui.toast(`更新失败：${reasonText(data?.reason ?? 'io')}，恢复也失败，请重跑安装脚本`);
           } else if (data?.restored === true) {
@@ -889,7 +896,7 @@ export const register: Register = (on) => {
     // 两者互斥，且开发预览一律不提示（自己就是源码，谈不上升级）。
     const update = ctx.state.get('update') as UpdateState;
     if (!update.devMode) {
-      if (update.status === 'available' && update.latest) {
+      if (update.available && update.latest) {
         row.push(Tag({ key: 'update-available', label: `新版 ${update.latest}`, tone: 'warning' }));
       } else if (update.current && update.running && update.current !== update.running) {
         row.push(Tag({ key: 'update-restart', label: '待重启', tone: 'warning' }));

@@ -24,6 +24,8 @@ export type UpdateState = {
   checkedAt: number;
   autoCheck: boolean;
   devMode: boolean;
+  // 「有可装的新版」独立于 `status`：失败的检查仍可能留着上次查到的更新包。
+  available: boolean;
   backupVersion: string;
   reason: string;
   failedAction: UpdateFailedAction;
@@ -38,6 +40,7 @@ export const EMPTY_UPDATE: UpdateState = {
   checkedAt: 0,
   autoCheck: true,
   devMode: false,
+  available: false,
   backupVersion: '',
   reason: '',
   failedAction: '',
@@ -51,9 +54,10 @@ export function updateAfterStatus(state: UpdateState, data: any, running: string
   }
   const current = text(data.currentVersion) || state.current;
   const latest = text(data.latest?.version);
+  const available = Boolean(data.available);
   return {
     ...state,
-    status: data.available ? 'available' : current && running && current !== running ? 'installed' : 'current',
+    status: available ? 'available' : current && running && current !== running ? 'installed' : 'current',
     current,
     running: text(running),
     latest,
@@ -61,6 +65,7 @@ export function updateAfterStatus(state: UpdateState, data: any, running: string
     checkedAt: Number.isFinite(data.checkedAt) ? data.checkedAt : state.checkedAt,
     autoCheck: data.autoCheck !== false,
     devMode: Boolean(data.devMode),
+    available,
     backupVersion: text(data.backup?.version),
     reason: '',
     failedAction: '',
@@ -82,6 +87,7 @@ export function updateAfterCheck(state: UpdateState, data: any): UpdateState {
     latest: text(data.latestVersion),
     notes: text(data.notes),
     checkedAt: Number.isFinite(data.checkedAt) ? data.checkedAt : state.checkedAt,
+    available: Boolean(data.available),
     reason: '',
     failedAction: '',
   };
@@ -102,6 +108,8 @@ export function updateAfterInstall(state: UpdateState, data: any): UpdateState {
     current: installed,
     latest: installed,
     backupVersion: text(data.backupVersion) || state.backupVersion,
+    // 装上的就是刚刚那个新版：不再提供重复安装。
+    available: false,
     reason: '',
     failedAction: '',
   };
@@ -116,10 +124,13 @@ export function updateAfterRollback(state: UpdateState, data: any): UpdateState 
     return { ...state, status: 'failed', reason: text(data?.reason) || 'io', failedAction: 'rollback' };
   }
   const restored = text(data.restoredVersion) || state.backupVersion;
+  // 回滚后磁盘版本退回旧版：缓存里的 latest 若仍更新，就又能装了。
+  const available = Boolean(state.latest && state.latest !== restored);
   return {
     ...state,
-    status: state.latest && state.latest !== restored ? 'available' : 'current',
+    status: available ? 'available' : 'current',
     current: restored,
+    available,
     reason: '',
     failedAction: '',
   };

@@ -1160,9 +1160,92 @@ test('a failed install says 更新失败 instead of 检查失败', async () => {
   expect(find(site, { text: '更新失败（更新包校验失败）' })).toBeDefined();
   expect(find(site, { text: /检查失败/ })).toBe(undefined);
   expect((site.state().update as { failedAction: string }).failedAction).toBe('install');
-  // 失败后版本不再是「可安装」，按钮随之收起，用户只能先修好再说。
-  expect(find(site, { key: 'install-update' })).toBe(undefined);
+  // 缓存里的新版还在：安装按钮不能收起来，否则用户只能先去点一次「检查更新」才能重试。
+  expect(find(site, { key: 'install-update' })).toBeDefined();
   expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
     '更新失败：更新包校验失败，未改动文件',
   ]);
+});
+
+// 安装走 MCP 调用，宿主超时或进程中断时客户端只知道「没拿到可用结果」：服务端可能仍在写文件，
+// 此时说「未改动文件」是假话。文案改成让用户用「检查更新」确认实际结果。
+// 超时会让调用直接抛错，半截响应则解析失败，两者落进同一个 catch。
+test('an interrupted install asks the user to re-check instead of claiming untouched files', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: async (server, tool) => {
+      if (tool === 'update_status') return reply(availableUpdate);
+      if (tool === 'install_update') {
+        // 非 JSON 文本：结果不可读，和调用被中断一样拿不到 {ok, reason}。
+        return { content: [{ type: 'text', text: 'upstream request timed out' }] } as McpResult;
+      }
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+
+  await press(site, { key: 'install-update' });
+
+  expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
+    '更新请求超时或中断，请用「检查更新」确认结果',
+  ]);
+});
+
+// 检查失败不能把「缓存里有一个可装的新版」一起丢掉：卡片要同时说清失败，并继续给安装入口。
+test('a failed check with a cached newer release still offers install', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: async (server, tool) => {
+      if (tool === 'update_status') return reply(availableUpdate);
+      if (tool === 'check_update') return reply({ ok: false, reason: 'network' });
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+
+  await press(site, { key: 'check-update' });
+
+  expect((site.state().update as { available: boolean }).available).toBe(true);
+  expect(find(site, { text: '检查失败（网络不可用）' })).toBeDefined();
+  expect(find(site, { key: 'install-update' })).toBeDefined();
+});
+
+// 自动检查的触发条件：关掉开关或处在开发预览时一次都不请求；开着则恰好一次。
+test('session start auto-checks once only when enabled outside dev mode', async () => {
+  const cases = [
+    { label: 'autoCheck off', status: { ...availableUpdate, autoCheck: false }, expected: 0 },
+    { label: 'dev mode', status: { ...availableUpdate, devMode: true }, expected: 0 },
+    { label: 'enabled', status: availableUpdate, expected: 1 },
+  ];
+  for (const item of cases) {
+    let checks = 0;
+    const site = await mount({
+      register,
+      site: 'above-prompt',
+      clock: 'fake',
+      state: { hud: { status: 'idle', totals: null, quota: null, note: '' }, update: { ...EMPTY_UPDATE } },
+      mcp: async (server, tool) => {
+        if (tool === 'update_status') return reply(item.status);
+        if (tool === 'check_update') {
+          checks += 1;
+          return reply({ ok: true, currentVersion: '0.1.2', latestVersion: '0.2.0', available: true, notes: '', checkedAt: 1 });
+        }
+        if (tool === 'session_stats') return reply({ ok: true, ...totals });
+        if (tool === 'provider_quota') return reply(quota);
+        return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+      },
+    });
+
+    // 自动检查延后 1.5 秒，避免和首帧抢时间；推进假时钟让它到点。
+    await site.advance(2000);
+    expect(checks).toBe(item.expected);
+  }
 });

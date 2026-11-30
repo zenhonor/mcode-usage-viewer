@@ -31,6 +31,9 @@ export const state = defineState({
       checkedAt: 0,
       autoCheck: true,
       devMode: false,
+      // 是否有可安装的新版。`status` 会因为一次失败的检查变成 `failed`，但缓存里的新版仍然可装，
+      // 所以安装按钮与 `新版` 标签只看这个布尔值。
+      available: false,
       backupVersion: '',
       reason: '',
       failedAction: '',
