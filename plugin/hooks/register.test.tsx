@@ -170,6 +170,12 @@ test('stale keeps the numbers and adds a marker', async () => {
     register,
     site: 'above-prompt',
     state: { hud: { status: 'stale', totals, quota, note: 'db-busy' } },
+    // 额度正常，只让统计处于 stale：这条例只验证「过期」标记本身。
+    mcp: async (server, tool) => {
+      if (tool === 'session_stats') return reply({ ok: false, reason: 'db-busy' });
+      if (tool === 'provider_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
   });
   expect(find(site, { text: '缓存 90%' })).toBeDefined();
   expect(find(site, { text: '过期' })).toBeDefined();
@@ -652,10 +658,10 @@ test('a stale quota note replaces the plain stale marker instead of doubling it'
   });
   expect(stale.status).toBe('stale');
   expect(stale.quotaNote).toBe('network');
+  // 只看 Tag key：「额度过期」存在，而单独的「过期」Tag 没有被推上来。
+  expect(find(site, { key: 'stale' })).toBe(undefined);
   expect(find(site, { key: 'quota-stale' })).toBeDefined();
   expect(find(site, { text: '额度过期' })).toBeDefined();
-  expect(find(site, { key: 'stale' })).toBeUndefined();
-  expect(find(site, { text: '过期' })).toBeUndefined();
 });
 
 // M2：重置倒计时与「最近查询」的纯格式化，以及详情页对两者的绘制。
