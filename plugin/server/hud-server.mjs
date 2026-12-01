@@ -14,6 +14,10 @@ import {
 } from './updater.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
+// 进程启动时读到的清单版本就是「正在运行」的版本。磁盘上的 plugin.json 之后被替换时，
+// 两者才会不同——那是唯一需要提示重启的时刻。宿主的 ctx.plugin.version 在部分宿主版本里
+// 与清单版本并不一致，拿它做比较会一直误报「待重启」，所以这里由服务自己说了算。
+const STARTED_VERSION = readCurrentVersion(PACKAGE_ROOT) || '';
 
 const TOOLS = [
   {
@@ -152,7 +156,7 @@ async function callTool(name, args) {
     }
   }
   if (name === 'update_status') {
-    try { return text(readUpdateStatus({ root: PACKAGE_ROOT })); } catch { return text({ ok: false, reason: 'io' }); }
+    try { return text(readUpdateStatus({ root: PACKAGE_ROOT, runningVersion: STARTED_VERSION })); } catch { return text({ ok: false, reason: 'io' }); }
   }
   if (name === 'check_update') {
     try { return text(await checkForUpdate({ root: PACKAGE_ROOT, force: Boolean(args?.force) })); } catch { return text({ ok: false, reason: 'io' }); }

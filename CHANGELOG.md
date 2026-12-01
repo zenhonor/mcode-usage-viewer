@@ -16,3 +16,4 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - `serverInfo.version` 改为读取 `plugin.json`，不再停留在 0.1.0。
+- 状态条误报「待重启」：运行版本改以服务进程启动时读到的清单版本为准，宿主注入的 `ctx.plugin.version` 只作兜底；版本比较先去掉 `v` 前缀与空白，非版本号的值不再触发提示。

@@ -26,6 +26,7 @@ import {
   updateChecking,
   updateInstalling,
   updateRollingBack,
+  versionsDiffer,
 } from './update';
 import type { UpdateFailedAction, UpdateState } from './update';
 
@@ -642,7 +643,7 @@ export const register: Register = (on) => {
     const update = ctx.state.get('update') as UpdateState;
     const runningVersion = update.running;
     const currentVersion = update.current || runningVersion;
-    const pendingRestart = Boolean(currentVersion && runningVersion && currentVersion !== runningVersion);
+    const pendingRestart = versionsDiffer(currentVersion, runningVersion);
     const updateChildren: RenderTree[] = [
       Text({ key: 'update-title', size: 'sm', weight: 'medium', children: '版本与更新' }),
     ];
@@ -898,7 +899,7 @@ export const register: Register = (on) => {
     if (!update.devMode) {
       if (update.available && update.latest) {
         row.push(Tag({ key: 'update-available', label: `新版 ${update.latest}`, tone: 'warning' }));
-      } else if (update.current && update.running && update.current !== update.running) {
+      } else if (versionsDiffer(update.current, update.running)) {
         row.push(Tag({ key: 'update-restart', label: '待重启', tone: 'warning' }));
       }
     }

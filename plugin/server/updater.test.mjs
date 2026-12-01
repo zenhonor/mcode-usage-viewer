@@ -57,6 +57,10 @@ test('reports disk version, autoCheck and devMode without touching the network',
     assert.equal(status.devMode, false);
     assert.equal(status.available, false);
     assert.equal(status.backup, null);
+    assert.equal(status.runningVersion, '');
+
+    // 进程启动时读到的版本由调用方传入，去空白后原样带回：磁盘版本变了它不会变。
+    assert.equal(readUpdateStatus({ root, env, runningVersion: ' 0.1.2 ' }).runningVersion, '0.1.2');
 
     rmSync(join(root, '.minimax-plugin', 'install.json'));
     assert.equal(isInstalledPackage(root, env), false);

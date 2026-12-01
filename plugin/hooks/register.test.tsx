@@ -1055,7 +1055,8 @@ test('an available release adds exactly one update tag', async () => {
 });
 
 test('an installed but unloaded version asks for a restart', async () => {
-  const pending = { ...availableUpdate, currentVersion: '0.3.0', available: false, latest: { version: '0.3.0', notes: '', publishedAt: '' } };
+  // 重启判断读的是服务进程启动时报告的 runningVersion，不是宿主注入的版本。
+  const pending = { ...availableUpdate, currentVersion: '0.3.0', runningVersion: '0.2.0', available: false, latest: { version: '0.3.0', notes: '', publishedAt: '' } };
   const site = await mount({
     register,
     site: 'above-prompt',
@@ -1064,6 +1065,20 @@ test('an installed but unloaded version asks for a restart', async () => {
   });
   expect(find(site, { text: '待重启' })).toBeDefined();
   expect(find(site, { key: 'update-restart' })).toBeDefined();
+});
+
+// 宿主注入的版本与清单版本不一致时，状态条曾经一直显示「待重启」。现在以服务进程启动时
+// 读到的版本为准：它和磁盘版本相同，就说明代码已经是新的，不需要重启。
+test('a mismatched host version alone does not ask for a restart', async () => {
+  const healthy = { ...availableUpdate, currentVersion: '0.2.0', runningVersion: '0.2.0', available: false, latest: { version: '0.2.0', notes: '', publishedAt: '' } };
+  const site = await mount({
+    register,
+    site: 'above-prompt',
+    state: { hud: { status: 'idle', totals: null, quota: null, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp(healthy),
+  });
+  expect(find(site, { key: 'update-restart' })).toBe(undefined);
+  expect(find(site, { text: '待重启' })).toBe(undefined);
 });
 
 // 详情页的「版本与更新」卡片：状态条只挂一个 Tag，安装、回滚、检查与开关都在这一张卡里。

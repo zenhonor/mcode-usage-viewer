@@ -97,7 +97,7 @@ export function readBackup(env = process.env) {
   return meta;
 }
 
-export function readUpdateStatus({ root, env = process.env, now = Date.now() } = {}) {
+export function readUpdateStatus({ root, env = process.env, now = Date.now(), runningVersion = '' } = {}) {
   const currentVersion = readCurrentVersion(root);
   if (!currentVersion) return { ok: false, reason: 'io' };
   let config;
@@ -123,6 +123,8 @@ export function readUpdateStatus({ root, env = process.env, now = Date.now() } =
   return {
     ok: true,
     currentVersion,
+    // 本进程启动时读到的版本：磁盘被替换后它不会跟着变，是「装了新版但要重启」的唯一可靠依据。
+    runningVersion: typeof runningVersion === 'string' ? runningVersion.trim() : '',
     autoCheck: config?.update?.autoCheck !== false,
     devMode: !isInstalledPackage(root, env),
     latest,

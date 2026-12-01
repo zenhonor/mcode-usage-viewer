@@ -2,6 +2,7 @@ import { expect, test } from '@minimax/mcode-plugin-extension/testing';
 
 import {
   EMPTY_UPDATE,
+  normalizeVersion,
   updateAfterCheck,
   updateAfterInstall,
   updateAfterRollback,
@@ -9,6 +10,7 @@ import {
   updateChecking,
   updateInstalling,
   updateRollingBack,
+  versionsDiffer,
 } from './update';
 
 test('updateAfterStatus separates running and installed versions', () => {
@@ -149,4 +151,49 @@ test('a new attempt or a success clears the failed label', () => {
   expect(updateRollingBack(failed).failedAction).toBe('');
   expect(updateAfterCheck(failed, { ok: true, latestVersion: '0.2.0' }).failedAction).toBe('');
   expect(updateAfterStatus(failed, { ok: true, currentVersion: '0.1.2' }, '0.1.2').failedAction).toBe('');
+});
+
+// 状态条曾经一直显示「待重启」：宿主注入的 ctx.plugin.version 与清单版本不一致，
+// 而这段比较是唯一依据。服务进程启动时读到的版本才是真正在跑的代码，它说了算。
+test('the server running version wins over a mismatched host string', () => {
+  const next = updateAfterStatus(EMPTY_UPDATE, {
+    ok: true,
+    currentVersion: '0.2.0',
+    runningVersion: '0.2.0',
+    autoCheck: true,
+    devMode: false,
+    latest: null,
+    available: false,
+    checkedAt: 1,
+    backup: null,
+  }, '3.1.19');
+  expect(next.running).toBe('0.2.0');
+  expect(next.status).toBe('current');
+  expect(versionsDiffer(next.current, next.running)).toBe(false);
+});
+
+test('an older server without a running version falls back to the host string', () => {
+  const next = updateAfterStatus(EMPTY_UPDATE, {
+    ok: true,
+    currentVersion: '0.2.0',
+    autoCheck: true,
+    devMode: false,
+    latest: null,
+    available: false,
+    checkedAt: 1,
+    backup: null,
+  }, '0.1.2');
+  expect(next.running).toBe('0.1.2');
+  expect(next.status).toBe('installed');
+});
+
+test('version noise never fakes a pending restart', () => {
+  expect(normalizeVersion(' v0.2.0 ')).toBe('0.2.0');
+  expect(normalizeVersion('V0.2.0')).toBe('0.2.0');
+  expect(versionsDiffer('0.2.0', ' v0.2.0 ')).toBe(false);
+  // 宿主给的不是版本号时，宁可沉默，也不提示重启。
+  expect(versionsDiffer('0.2.0', 'unknown')).toBe(false);
+  expect(versionsDiffer('0.2.0', '3.1')).toBe(false);
+  expect(versionsDiffer('0.2.0', '')).toBe(false);
+  expect(versionsDiffer('0.2.0', '0.2.1')).toBe(true);
 });

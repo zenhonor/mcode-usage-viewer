@@ -48,18 +48,40 @@ export const EMPTY_UPDATE: UpdateState = {
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 
+// 版本字符串可能带 `v` 前缀或首尾空白；比较前统一，否则 `v0.2.0` 与 `0.2.0` 会被当成两个版本。
+export function normalizeVersion(value: unknown): string {
+  const raw = text(value).trim();
+  return /^[vV]/.test(raw) ? raw.slice(1).trim() : raw;
+}
+
+const VERSION_SHAPE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+// 只认像版本号的字符串。宿主给不出可比较的值时宁可沉默，也不要凭它提示「待重启」。
+export function isVersionLike(value: unknown): boolean {
+  return VERSION_SHAPE.test(normalizeVersion(value));
+}
+
+export function versionsDiffer(a: unknown, b: unknown): boolean {
+  const left = normalizeVersion(a);
+  const right = normalizeVersion(b);
+  return isVersionLike(left) && isVersionLike(right) && left !== right;
+}
+
 export function updateAfterStatus(state: UpdateState, data: any, running: string): UpdateState {
   if (!data?.ok) {
     return { ...state, status: 'failed', reason: text(data?.reason) || 'io', failedAction: 'status' };
   }
-  const current = text(data.currentVersion) || state.current;
+  const current = normalizeVersion(data.currentVersion) || state.current;
   const latest = text(data.latest?.version);
   const available = Boolean(data.available);
+  // 服务进程启动时读到的版本优先：它是「现在真正在跑的那份代码」。宿主注入的版本只做兜底，
+  // 因为它在部分宿主版本里与清单版本不一致，会让状态条永远显示「待重启」。
+  const runningVersion = normalizeVersion(data.runningVersion) || normalizeVersion(running);
   return {
     ...state,
-    status: available ? 'available' : current && running && current !== running ? 'installed' : 'current',
+    status: available ? 'available' : versionsDiffer(current, runningVersion) ? 'installed' : 'current',
     current,
-    running: text(running),
+    running: runningVersion,
     latest,
     notes: text(data.latest?.notes),
     checkedAt: Number.isFinite(data.checkedAt) ? data.checkedAt : state.checkedAt,

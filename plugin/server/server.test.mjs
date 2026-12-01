@@ -351,6 +351,8 @@ test('update_status reports the installed version and dev mode', async () => {
     const payload = toolPayload(replies[0]);
     assert.equal(payload.ok, true);
     assert.equal(payload.currentVersion, JSON.parse(readFileSync(join(PACKAGE_ROOT, '.minimax-plugin', 'plugin.json'), 'utf8')).version);
+    // 刚启动的进程读到的版本就是它正在跑的版本；状态条靠这条判断是否需要重启。
+    assert.equal(payload.runningVersion, payload.currentVersion);
     assert.equal(typeof payload.devMode, 'boolean');
     assert.equal(payload.autoCheck, true);
     assert.equal(payload.backup, null);
