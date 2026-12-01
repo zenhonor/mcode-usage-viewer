@@ -1,0 +1,64 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Test server and release script
+        run: |
+          node --test plugin/server/*.test.mjs
+          node --test scripts/build-release.test.mjs
+
+      # The Linux installer path is not exercised by the node tests: run it for real and
+      # assert the marker the updater relies on (no BOM, schemaVersion 1, source install.sh).
+      - name: Check the shell installer writes a valid marker
+        run: |
+          DEST="$(mktemp -d)"
+          bash install.sh --dest "$DEST"
+          node -e '
+            const { readFileSync } = require("node:fs");
+            const file = process.argv[1];
+            const bytes = readFileSync(file);
+            if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+              throw new Error("install.json must not start with a BOM");
+            }
+            const marker = JSON.parse(bytes.toString("utf8"));
+            if (marker.schemaVersion !== 1) throw new Error("schemaVersion must be 1");
+            if (marker.source !== "install.sh") throw new Error("source must be install.sh");
+            console.log("install marker ok:", marker);
+          ' "$DEST/.minimax-plugin/install.json"
+          test -f "$DEST/.minimax-plugin/plugin.json"
+
+      - name: Build release assets
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: node scripts/build-release.mjs
+
+      - name: Create draft release with assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --draft \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file dist/release-notes.md \
+            dist/version.json dist/update.json
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false

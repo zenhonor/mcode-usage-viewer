@@ -24,6 +24,7 @@ The built-in indicator shows context usage and cache hit rate only — no genera
 - [Configuration](#configuration)
 - [Privacy and data](#privacy-and-data)
 - [Known limitations](#known-limitations)
+- [Version and release](#version-and-release)
 - [Development](#development)
 - [Acknowledgements](#acknowledgements)
 - [License](#license)
@@ -173,7 +174,15 @@ Install the MiniMax Code plugin mcode-usage-viewer on this machine:
 
 ### Update
 
-Run the one-line installer again; same-named files are overwritten. If an upgrade from an older version misbehaves, delete `~/.minimax/plugins/mcode-usage-viewer` and install again.
+After a successful automatic check the plugin does not request again for 24 hours; after a failure automatic checks are skipped for 15 minutes and retried at the next session start (there is no in-session retry timer). `检查更新` (check for updates) requests immediately and is not affected by that backoff. When a new version exists, the band above the composer shows a `新版 x.y.z` tag and the last card on the detail page, "Version and update", offers the release notes plus `安装` (install) and `回滚` (roll back) buttons. The current version is backed up before installing; a failed write restores the previous version.
+
+- Automatic checks are on by default and can be turned off on the detail page; when off, `检查更新` (check for updates) still works manually.
+- After installing, restart MiniMax Code to load the new code; whether reopening a local session alone is enough depends on host caching.
+- Development previews (`extension preview`) never auto-update, so the workspace is not overwritten.
+- **Upgrading from 0.1.2 to 0.2.0 requires running the installer once more**: 0.1.2 has no updater; the script writes the install marker, and automatic updates work from then on.
+- Installs that are forks or have local code changes should turn automatic checks off: an automatic check only adds the `新版` prompt, and turning it off avoids an accidental install overwriting local changes.
+
+If GitHub is unreachable, re-run the install script to update manually.
 
 ### Uninstall
 
@@ -201,6 +210,7 @@ Only the **MiniMax plan quota** needs a subscription key (`sk-…` or `sk-cp-…
 - A provider key is read from `~/.minimax/config.yaml` for the **current provider only**, and is sent to that provider's own quota endpoint only; host names are hard-coded constants. Providers with regional sites (SiliconFlow / Moonshot) pick among their own whitelisted hosts; the configured `baseURL` is used for identification only and is never requested directly
 - The MiniMax subscription key is stored in `~/.minimax/v2/plugin-data/mcode-usage-viewer/config.json` (owner-readable) and is only ever displayed masked
 - No key ever reaches logs, error messages, toasts, UI text or the conversation body
+- A successful automatic update check makes no further GitHub request for 24 hours; after a failure automatic checks are skipped for 15 minutes and retried at the next session start, while `检查更新` (check for updates) requests immediately. It only fetches the public version files, and requests carry no key, conversation content or user identifier (GitHub can see the request IP). It can be turned off on the detail page.
 
 ## Known limitations
 
@@ -211,6 +221,20 @@ Only the **MiniMax plan quota** needs a subscription key (`sk-…` or `sk-cp-…
 - **New Zhipu credit plans**: some plans need extra organization / project headers, which this version does not implement; a direct account works.
 - **Plan providers show percentages, balance providers show amounts**: this version parses and shows remaining ratios for plan providers; balance providers (DeepSeek / SiliconFlow / OpenRouter / StepFun / Novita / Moonshot) only expose an available amount, which cannot be converted into "how much of the plan is used".
 - **Zhipu's tool-call window** counts calls (e.g. 524/4000), not tokens; it comes after the 5-hour and week windows and appears on the detail page only.
+- **A restart is required after an update**: the updater replaces files on disk, but the running extension and MCP process keep executing the old code.
+- **Silent degradation when GitHub is unreachable**: the detail page shows the check failure; usage and quota keep working.
+- **Development previews never auto-update**: a preview loads the repository directory directly, so writing would overwrite the workspace; it is rejected by `dev-mode`.
+- **0.1.2 cannot bootstrap itself**: run the installer once to reach 0.2.0.
+- **Extreme interruption**: killing the process or losing power during the write phase can leave a mix of files; re-running the installer recovers, and the backup directory is kept.
+
+## Version and release
+
+1. Change `version` in `plugin/.minimax-plugin/plugin.json`.
+2. Add a matching section to `CHANGELOG.md` (CI validates it and fails when missing).
+3. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+4. GitHub Actions runs the server tests, generates `version.json` / `update.json`, creates a draft Release first, uploads the assets, and then publishes it.
+
+Publish in increasing SemVer order. The check reads GitHub's latest release; publishing an older version later means users already on a newer version get no prompt.
 
 ## Development
 
@@ -218,18 +242,28 @@ Only the **MiniMax plan quota** needs a subscription key (`sk-…` or `sk-cp-…
 mcode-usage-viewer/
 ├── install.sh             # one-line installer (macOS / Linux)
 ├── install.ps1            # one-line installer (Windows PowerShell)
+├── CHANGELOG.md           # release notes (one section per version)
+├── scripts/
+│   └── build-release.mjs  # builds version.json and update.json from plugin/
+├── .github/
+│   └── workflows/
+│       └── release.yml    # tests, builds and publishes a Release on tags
 └── plugin/                # the package (only this level goes to ~/.minimax/plugins/)
     ├── hooks/             # UI and wiring (reads state only, no requests)
     │   ├── register.tsx   #   status band + detail page + hook wiring
+    │   ├── update.ts      #   pure update-flow transitions
+    │   ├── update.test.tsx #  update transition unit tests
     │   ├── hud.ts         #   pure state transitions (unit-testable)
     │   ├── format.ts      #   pure formatting and thresholds
     │   ├── state.ts       #   defineState
     │   └── register.test.tsx  # host render tests
     ├── server/            # data backend (plain Node, zero deps, stdio MCP)
-    │   ├── hud-server.mjs #   MCP server: session_stats / provider_quota / get_config / set_config
+    │   ├── hud-server.mjs #   MCP server: session_stats / provider_quota / get_config / set_config / update_status / check_update / install_update / rollback_update
     │   ├── stats.mjs      #   local database reads, aggregation and session tree
     │   ├── providers.mjs  #   provider detection, quota and balance adapters
     │   ├── app-config.mjs #   config.yaml subset reader
+    │   ├── version.mjs    #   version comparison and release manifest validation
+    │   ├── updater.mjs    #   update check, backup, write and rollback
     │   └── config.mjs     #   the plugin's own config
     └── hud.mcp.json       # MCP server declaration
 ```
@@ -241,7 +275,9 @@ mcode-usage-viewer/
 extension { "action": "test", "pluginId": "mcode-usage-viewer" }
 
 # Backend (zero deps, plain node:test)
-cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.test.mjs config.test.mjs server.test.mjs
+cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.test.mjs config.test.mjs version.test.mjs updater.test.mjs server.test.mjs
+# Release build (back at the repository root)
+cd ../.. && node --test scripts/build-release.test.mjs
 ```
 
 **Conventions** (worth knowing before editing)

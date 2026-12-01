@@ -1,5 +1,5 @@
 import type { Register, RenderTree } from '@minimax/mcode-plugin-extension';
-import { Box, Button, Input, Tag, Text } from '@minimax/mcode-plugin-extension/ui';
+import { Box, Button, Input, Spinner, Switch, Tag, Text } from '@minimax/mcode-plugin-extension/ui';
 
 import {
   CONTEXT_LABELS,
@@ -18,6 +18,16 @@ import {
 } from './format';
 import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult, quotaDue } from './hud';
 import type { HudState, Totals } from './hud';
+import {
+  updateAfterCheck,
+  updateAfterInstall,
+  updateAfterRollback,
+  updateAfterStatus,
+  updateChecking,
+  updateInstalling,
+  updateRollingBack,
+} from './update';
+import type { UpdateFailedAction, UpdateState } from './update';
 
 export { state } from './state';
 
@@ -52,9 +62,26 @@ function reasonText(code: string): string {
   if (code === 'db-busy') return '会话数据库正忙';
   if (code === 'unsupported-runtime') return '当前运行时不受支持';
   if (code === 'parse') return '数据格式无法解析';
-  if (code === 'io') return '配置文件读写出错';
+  if (code === 'io') return '文件读写出错';
   if (code === 'mcp') return 'MCP 调用失败';
+  if (code === 'timeout') return '检查超时';
+  if (code === 'verify') return '更新包校验失败';
+  if (code === 'busy') return '另一个会话正在更新';
+  if (code === 'no-backup') return '没有可回滚的备份';
+  if (code === 'no-release') return '还没有发布版本';
+  if (code === 'dev-mode') return '开发预览不参与自动更新';
+  if (code === 'already-current') return '已是最新';
+  if (code === 'no-op') return '当前已是备份版本';
   return code || '未知原因';
+}
+
+// 安装、回滚、读本地状态和联网检查共用 `failed` 状态，但句子必须分开说：
+// 用户看到「检查失败」时不会想到文件已经被换过或回滚过。
+function updateFailureLabel(action: UpdateFailedAction): string {
+  if (action === 'install') return '更新失败';
+  if (action === 'rollback') return '回滚失败';
+  if (action === 'status') return '读取失败';
+  return '检查失败';
 }
 
 // `session.model` 是 `provider/model`；与服务器的 detectProvider 同一条规则（按第一个 `/` 切）。
@@ -135,6 +162,35 @@ export const register: Register = (on) => {
       if (data?.ok) await ctx.state.set('keyHint', String(data?.keyHint ?? ''));
     } catch {
       // Keep the previous hint.
+    }
+
+    // 更新状态先读本地（不联网）：版本、备份、开发预览标记都从这一条来。开发预览不检查更新，
+    // 关掉自动检查的用户也不检查。
+    try {
+      const data = payloadOf(await ctx.mcp.call('hud', 'update_status', {}));
+      const prev = ctx.state.get('update') as UpdateState;
+      await ctx.state.set('update', updateAfterStatus(prev, data, ctx.plugin.version));
+      if (data?.ok && data.autoCheck !== false && !data.devMode) {
+        // 延后 1.5 秒：激活时先把界面画出来，联网检查不占首帧。回调里重读一次 autoCheck，
+        // 因为用户可能在等待期间从详情页关掉了自动检查。
+        ctx.clock.after(1500, async () => {
+          const before = ctx.state.get('update') as UpdateState;
+          if (!before.autoCheck) return;
+          await ctx.state.set('update', updateChecking(before));
+          try {
+            const checked = payloadOf(await ctx.mcp.call('hud', 'check_update', { force: false }));
+            const current = ctx.state.get('update') as UpdateState;
+            await ctx.state.set('update', updateAfterCheck(current, checked));
+          } catch {
+            const current = ctx.state.get('update') as UpdateState;
+            await ctx.state.set('update', updateAfterCheck(current, { ok: false, reason: 'mcp' }));
+          }
+        });
+      }
+    } catch {
+      // 读不到就只记原因：状态条不显示更新 Tag，详情页据此提示。
+      const prev = ctx.state.get('update') as UpdateState;
+      await ctx.state.set('update', { ...prev, status: 'failed', reason: 'mcp', failedAction: 'status' });
     }
 
     nextQuotaAt = ctx.clock.now() + quotaDelayMs;
@@ -580,6 +636,189 @@ export const register: Register = (on) => {
       );
     }
 
+    // 最后一张卡片：版本与更新。安装、回滚、检查都不在状态条上，状态条只留一个 Tag。
+    // 运行版本来自激活时的 `ctx.plugin.version`，已装版本来自磁盘上的 plugin.json：两者不同
+    // 说明文件换了但进程还是旧代码，必须重启才生效。
+    const update = ctx.state.get('update') as UpdateState;
+    const runningVersion = update.running;
+    const currentVersion = update.current || runningVersion;
+    const pendingRestart = Boolean(currentVersion && runningVersion && currentVersion !== runningVersion);
+    const updateChildren: RenderTree[] = [
+      Text({ key: 'update-title', size: 'sm', weight: 'medium', children: '版本与更新' }),
+    ];
+
+    if (currentVersion) {
+      updateChildren.push(Text({
+        key: 'update-current',
+        size: 'base',
+        tone: 'secondary',
+        children: pendingRestart
+          ? `已安装 v${currentVersion}，重启 MiniMax Code 后生效 · 当前运行 v${runningVersion}`
+          : `当前版本 v${currentVersion}`,
+      }));
+    }
+
+    // 一行说清「当前状态」：检查中、开发预览、失败、有新版、已是最新。
+    // `failed` 排在 `available` 前面：检查失败但缓存里还有更新包时，既要报失败，又要留住安装入口。
+    let latestLine = '尚未检查';
+    if (update.status === 'checking') latestLine = '正在检查更新…';
+    else if (update.devMode) latestLine = '开发预览不参与自动更新';
+    else if (update.status === 'failed') latestLine = `${updateFailureLabel(update.failedAction)}（${reasonText(update.reason)}）`;
+    else if (update.available && update.latest) latestLine = `最新 v${update.latest}`;
+    else if (update.latest) latestLine = `已是最新（v${update.latest}）`;
+    updateChildren.push(Text({ key: 'update-latest', size: 'base', tone: 'secondary', children: latestLine }));
+    if (update.checkedAt) {
+      updateChildren.push(Text({ key: 'update-checked', size: 'sm', tone: 'secondary', children: `最近检查 ${formatClock(update.checkedAt)}` }));
+    }
+    // 更新说明来自发布页，长度不受控：只画前 800 字，卡片不能被一段长文本撑开。
+    // 截断时必须留下省略号，否则用户以为发布说明就这么短。
+    if (update.available && update.notes) {
+      const notes = update.notes.length > 800 ? `${update.notes.slice(0, 800)}…` : update.notes;
+      updateChildren.push(Text({ key: 'update-notes', size: 'sm', tone: 'secondary', children: notes }));
+    }
+
+    // 三个耗时操作各自一个 Spinner，用户能看出「还在跑」而不是「点了没反应」。
+    if (update.status === 'checking') {
+      updateChildren.push(Spinner({ key: 'update-spinner', label: '正在检查更新…' }));
+    } else if (update.status === 'installing') {
+      updateChildren.push(Spinner({ key: 'update-spinner', label: `正在安装 v${update.latest}…` }));
+    } else if (update.status === 'rolling-back') {
+      updateChildren.push(Spinner({ key: 'update-spinner', label: '正在回滚…' }));
+    }
+
+    const updateButtons: RenderTree[] = [
+      Button({
+        key: 'check-update',
+        label: '检查更新',
+        icon: 'refresh',
+        variant: 'plain',
+        disabled: update.status === 'checking' || update.status === 'installing' || update.status === 'rolling-back',
+        onPress: async () => {
+          // 强制检查：用户点了按钮就不该吃 24 小时的缓存。
+          const before = ctx.state.get('update') as UpdateState;
+          await ctx.state.set('update', updateChecking(before));
+          try {
+            const data = payloadOf(await ctx.mcp.call('hud', 'check_update', { force: true }));
+            const current = ctx.state.get('update') as UpdateState;
+            await ctx.state.set('update', updateAfterCheck(current, data));
+          } catch {
+            const current = ctx.state.get('update') as UpdateState;
+            await ctx.state.set('update', updateAfterCheck(current, { ok: false, reason: 'mcp' }));
+          }
+        },
+      }),
+    ];
+
+    // 开发预览自己就是源码，不安装也不回滚；只有真发布版才给这两个按钮。
+    // 条件只看 `available`：一次失败的检查会把 status 变成 failed，但缓存里的新版照样能装。
+    if (!update.devMode && update.available && update.latest) {
+      updateButtons.push(Button({
+        key: 'install-update',
+        label: `安装 v${update.latest}`,
+        icon: 'check',
+        onPress: async () => {
+          const before = ctx.state.get('update') as UpdateState;
+          await ctx.state.set('update', updateInstalling(before));
+          let data: any;
+          // MCP 调用本身失败（多半是宿主超时）时，服务端可能仍在写文件：不能声称「未改动文件」。
+          let interrupted = false;
+          try {
+            data = payloadOf(await ctx.mcp.call('hud', 'install_update', {}));
+          } catch {
+            data = { ok: false, reason: 'mcp' };
+            interrupted = true;
+          }
+          const current = ctx.state.get('update') as UpdateState;
+          await ctx.state.set('update', updateAfterInstall(current, data));
+          if (data?.ok) {
+            // 装完再读一次本地状态：备份版本、真正的 current 都以磁盘为准。
+            try {
+              const status = payloadOf(await ctx.mcp.call('hud', 'update_status', {}));
+              const latestState = ctx.state.get('update') as UpdateState;
+              await ctx.state.set('update', updateAfterStatus(latestState, status, latestState.running));
+            } catch {
+              // 已装版本已经显示出来了，这次刷新失败不影响结论。
+            }
+          }
+          // 三种失败要说清文件动了没有：换文件失败时可能是「已恢复」或「恢复也失败」。
+          if (data?.ok) {
+            await ctx.ui.toast(`已更新到 v${String(data?.installedVersion ?? '') || update.latest}，重启 MiniMax Code 后生效`);
+          } else if (interrupted) {
+            await ctx.ui.toast('更新请求超时或中断，请用「检查更新」确认结果');
+          } else if (data?.restored === false) {
+            await ctx.ui.toast(`更新失败：${reasonText(data?.reason ?? 'io')}，恢复也失败，请重跑安装脚本`);
+          } else if (data?.restored === true) {
+            await ctx.ui.toast(`更新失败：${reasonText(data?.reason ?? 'io')}，已恢复原版本`);
+          } else {
+            await ctx.ui.toast(`更新失败：${reasonText(data?.reason ?? 'io')}，未改动文件`);
+          }
+        },
+      }));
+    }
+
+    // 备份版本和当前版本一样时回滚没有意义（等于原地不动），不画按钮。
+    if (!update.devMode && update.backupVersion && update.backupVersion !== update.current) {
+      updateButtons.push(Button({
+        key: 'rollback-update',
+        label: `回滚到 v${update.backupVersion}`,
+        variant: 'plain',
+        disabled: update.status === 'rolling-back' || update.status === 'installing' || update.status === 'checking',
+        onPress: async () => {
+          const before = ctx.state.get('update') as UpdateState;
+          await ctx.state.set('update', updateRollingBack(before));
+          let data: any;
+          try {
+            data = payloadOf(await ctx.mcp.call('hud', 'rollback_update', {}));
+          } catch {
+            data = { ok: false, reason: 'mcp' };
+          }
+          const current = ctx.state.get('update') as UpdateState;
+          await ctx.state.set('update', updateAfterRollback(current, data));
+          if (data?.ok) {
+            try {
+              const status = payloadOf(await ctx.mcp.call('hud', 'update_status', {}));
+              const latestState = ctx.state.get('update') as UpdateState;
+              await ctx.state.set('update', updateAfterStatus(latestState, status, latestState.running));
+            } catch {
+              // 保留乐观的回滚结果即可。
+            }
+            await ctx.ui.toast(`已回滚到 v${String(data?.restoredVersion ?? '') || update.backupVersion}；若运行版本不同，重启 MiniMax Code 后生效`);
+          } else {
+            await ctx.ui.toast(`回滚失败：${reasonText(data?.reason ?? 'io')}`);
+          }
+        },
+      }));
+    }
+
+    updateChildren.push(Box({ direction: 'row', wrap: true, gap: '2', align: 'center', children: updateButtons }));
+
+    // 开发预览不参与自动更新，开关整块不画：卡片上那句说明已经讲清楚了。
+    // 开关先写本地再落盘，MCP 抛错或服务器用 `{ ok: false }` 正常拒绝都要回退到原值，
+    // 界面不能停在「看起来开了、其实没存」的状态。
+    if (!update.devMode) {
+      updateChildren.push(Switch({
+        key: 'auto-check-update',
+        checked: update.autoCheck,
+        label: '自动检查更新',
+        onChange: async (checked: boolean) => {
+          const before = ctx.state.get('update') as UpdateState;
+          await ctx.state.set('update', { ...before, autoCheck: checked });
+          // 服务器拒写是正常返回（`{ ok: false, reason }`），不抛错，所以必须看 payload。
+          let saved = false;
+          try {
+            const data = payloadOf(await ctx.mcp.call('hud', 'set_config', { autoCheck: checked }));
+            saved = Boolean(data?.ok);
+          } catch {
+            saved = false;
+          }
+          if (!saved) {
+            await ctx.state.set('update', before);
+            await ctx.ui.toast('自动检查设置保存失败');
+          }
+        },
+      }));
+    }
+
     return Box({
       direction: 'column',
       gap: '4',
@@ -599,6 +838,7 @@ export const register: Register = (on) => {
           ? null
           : Box({ direction: 'column', border: true, radius: 'md', padding: '4', gap: '3', children: quotaChildren }),
         Box({ direction: 'column', border: true, radius: 'md', padding: '4', gap: '2', children: recentChildren }),
+        Box({ direction: 'column', border: true, radius: 'md', padding: '4', gap: '2', children: updateChildren }),
         await next(),
       ],
     });
@@ -650,6 +890,17 @@ export const register: Register = (on) => {
       }
     } else if (hud.status === 'failed') {
       row.push(tag('none', '—'));
+    }
+
+    // 更新提示只挂一个 Tag：有可用新版时显示版本号；磁盘上已装好但本次运行还是旧版时提示重启。
+    // 两者互斥，且开发预览一律不提示（自己就是源码，谈不上升级）。
+    const update = ctx.state.get('update') as UpdateState;
+    if (!update.devMode) {
+      if (update.available && update.latest) {
+        row.push(Tag({ key: 'update-available', label: `新版 ${update.latest}`, tone: 'warning' }));
+      } else if (update.current && update.running && update.current !== update.running) {
+        row.push(Tag({ key: 'update-restart', label: '待重启', tone: 'warning' }));
+      }
     }
 
     // 两个只有图标的按钮：先刷新、再详情。空 label 由宿主按「纯图标按钮」渲染。

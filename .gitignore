@@ -3,6 +3,10 @@ plugin/.minimax-plugin/types/
 node_modules/
 *.log
 
+# generated at install time; never published
+plugin/.minimax-plugin/install.json
+dist/
+
 # internal notes and working files (not part of the published repo)
 .superpowers/
 docs/

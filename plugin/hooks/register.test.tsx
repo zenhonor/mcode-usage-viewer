@@ -19,6 +19,7 @@ import {
 } from './format';
 import { hudAfterQuota, hudAfterStats, nextQuotaDelay, providerFromResult, quotaDue } from './hud';
 import { register } from './register';
+import { EMPTY_UPDATE } from './update';
 
 const groups = {
   main: { calls: 38, input: 900, cacheRead: 8500, output: 180, hitRate: 90.4, tpsGen: 19.1, tpsE2E: 11.2, decodeMs: 9400 },
@@ -1016,4 +1017,235 @@ test('a stale balance keeps the amount and says it is expired', async () => {
   });
   expect(find(site, { text: '余额 ¥42.10' })).toBeDefined();
   expect(find(site, { text: '额度过期' })).toBeDefined();
+});
+
+// 更新提示：状态条最多挂一个 Tag，不加按钮；安装与回滚在详情页。
+
+const availableUpdate = {
+  ok: true,
+  currentVersion: '0.1.2',
+  autoCheck: true,
+  devMode: false,
+  latest: { version: '0.2.0', notes: '- 新增版本管理', publishedAt: '2026-11-30' },
+  available: true,
+  checkedAt: 1796000000000,
+  backup: null,
+};
+
+function updateMcp(update: unknown) {
+  return async (_server: string, tool: string) => {
+    if (tool === 'update_status') return reply(update);
+    if (tool === 'session_stats') return reply({ ok: true, ...totals });
+    if (tool === 'provider_quota') return reply(quota);
+    return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn', autoCheck: true });
+  };
+}
+
+test('an available release adds exactly one update tag', async () => {
+  const site = await mount({
+    register,
+    site: 'above-prompt',
+    state: { hud: { status: 'idle', totals: null, quota: null, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp(availableUpdate),
+  });
+  expect(find(site, { text: '新版 0.2.0' })).toBeDefined();
+  expect(find(site, { key: 'update-available' })).toBeDefined();
+  const buttons = findAll(site, { type: 'Button' }).map((node) => (node.node as { key?: string }).key);
+  expect(buttons).toEqual(['refresh', 'open']);
+});
+
+test('an installed but unloaded version asks for a restart', async () => {
+  const pending = { ...availableUpdate, currentVersion: '0.3.0', available: false, latest: { version: '0.3.0', notes: '', publishedAt: '' } };
+  const site = await mount({
+    register,
+    site: 'above-prompt',
+    state: { hud: { status: 'idle', totals: null, quota: null, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp(pending),
+  });
+  expect(find(site, { text: '待重启' })).toBeDefined();
+  expect(find(site, { key: 'update-restart' })).toBeDefined();
+});
+
+// 详情页的「版本与更新」卡片：状态条只挂一个 Tag，安装、回滚、检查与开关都在这一张卡里。
+
+test('the pane card shows an available release and its notes', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp(availableUpdate),
+  });
+  expect(find(site, { text: '最新 v0.2.0' })).toBeDefined();
+  expect(find(site, { text: '- 新增版本管理' })).toBeDefined();
+  expect(find(site, { key: 'install-update' })).toBeDefined();
+  expect(find(site, { key: 'check-update' })).toBeDefined();
+});
+
+test('dev mode hides install and explains why', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp({ ...availableUpdate, devMode: true }),
+  });
+  expect(find(site, { text: '开发预览不参与自动更新' })).toBeDefined();
+  expect(find(site, { key: 'install-update' })).toBe(undefined);
+  // 开发预览谈不上下次自动检查，开关整块不画；手动检查仍然保留。
+  expect(find(site, { key: 'auto-check-update' })).toBe(undefined);
+  expect(find(site, { key: 'check-update' })).toBeDefined();
+});
+
+test('a backup surfaces the rollback button', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: updateMcp({ ...availableUpdate, currentVersion: '0.2.0', available: false, latest: { version: '0.2.0', notes: '', publishedAt: '' }, backup: { version: '0.1.2' } }),
+  });
+  expect(find(site, { key: 'rollback-update' })).toBeDefined();
+});
+
+// 服务器拒写配置走的是正常返回（`{ ok: false, reason: 'io' }`），不是抛错：开关必须回弹并说明。
+test('a rejected auto-check write flips the switch back and toasts', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: async (server, tool) => {
+      if (tool === 'update_status') return reply(availableUpdate);
+      if (tool === 'set_config') return reply({ ok: false, reason: 'io' });
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+  expect((site.state().update as { autoCheck: boolean }).autoCheck).toBe(true);
+
+  await press(site, { key: 'auto-check-update' }, false);
+
+  // 没有真的落盘：界面必须回到原值，否则用户以为已经关掉了自动检查。
+  expect((site.state().update as { autoCheck: boolean }).autoCheck).toBe(true);
+  expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
+    '自动检查设置保存失败',
+  ]);
+});
+
+// 安装失败和联网检查失败共用 `failed` 状态：句子必须说「更新失败」，不能报成「检查失败」。
+test('a failed install says 更新失败 instead of 检查失败', async () => {
+  let installs = 0;
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: async (server, tool) => {
+      if (tool === 'update_status') return reply(availableUpdate);
+      if (tool === 'install_update') {
+        installs += 1;
+        return reply({ ok: false, reason: 'verify' });
+      }
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+
+  await press(site, { key: 'install-update' });
+
+  expect(installs).toBe(1);
+  expect(find(site, { text: '更新失败（更新包校验失败）' })).toBeDefined();
+  expect(find(site, { text: /检查失败/ })).toBe(undefined);
+  expect((site.state().update as { failedAction: string }).failedAction).toBe('install');
+  // 缓存里的新版还在：安装按钮不能收起来，否则用户只能先去点一次「检查更新」才能重试。
+  expect(find(site, { key: 'install-update' })).toBeDefined();
+  expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
+    '更新失败：更新包校验失败，未改动文件',
+  ]);
+});
+
+// 安装走 MCP 调用，宿主超时或进程中断时客户端只知道「没拿到可用结果」：服务端可能仍在写文件，
+// 此时说「未改动文件」是假话。文案改成让用户用「检查更新」确认实际结果。
+// 超时会让调用直接抛错，半截响应则解析失败，两者落进同一个 catch。
+test('an interrupted install asks the user to re-check instead of claiming untouched files', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: async (server, tool) => {
+      if (tool === 'update_status') return reply(availableUpdate);
+      if (tool === 'install_update') {
+        // 非 JSON 文本：结果不可读，和调用被中断一样拿不到 {ok, reason}。
+        return { content: [{ type: 'text', text: 'upstream request timed out' }] } as McpResult;
+      }
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+
+  await press(site, { key: 'install-update' });
+
+  expect(site.effects.map((effect) => (effect.type === 'ui.toast' ? effect.text : ''))).toEqual([
+    '更新请求超时或中断，请用「检查更新」确认结果',
+  ]);
+});
+
+// 检查失败不能把「缓存里有一个可装的新版」一起丢掉：卡片要同时说清失败，并继续给安装入口。
+test('a failed check with a cached newer release still offers install', async () => {
+  const site = await mount({
+    register,
+    site: 'pane',
+    id: 'mcode-usage-viewer',
+    state: { hud: { status: 'ok', totals, quota, note: '' }, update: { ...EMPTY_UPDATE } },
+    mcp: async (server, tool) => {
+      if (tool === 'update_status') return reply(availableUpdate);
+      if (tool === 'check_update') return reply({ ok: false, reason: 'network' });
+      if (tool === 'session_stats') return reply({ ok: true, ...totals });
+      if (tool === 'provider_quota') return reply(quota);
+      return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+    },
+  });
+
+  await press(site, { key: 'check-update' });
+
+  expect((site.state().update as { available: boolean }).available).toBe(true);
+  expect(find(site, { text: '检查失败（网络不可用）' })).toBeDefined();
+  expect(find(site, { key: 'install-update' })).toBeDefined();
+});
+
+// 自动检查的触发条件：关掉开关或处在开发预览时一次都不请求；开着则恰好一次。
+test('session start auto-checks once only when enabled outside dev mode', async () => {
+  const cases = [
+    { label: 'autoCheck off', status: { ...availableUpdate, autoCheck: false }, expected: 0 },
+    { label: 'dev mode', status: { ...availableUpdate, devMode: true }, expected: 0 },
+    { label: 'enabled', status: availableUpdate, expected: 1 },
+  ];
+  for (const item of cases) {
+    let checks = 0;
+    const site = await mount({
+      register,
+      site: 'above-prompt',
+      clock: 'fake',
+      state: { hud: { status: 'idle', totals: null, quota: null, note: '' }, update: { ...EMPTY_UPDATE } },
+      mcp: async (server, tool) => {
+        if (tool === 'update_status') return reply(item.status);
+        if (tool === 'check_update') {
+          checks += 1;
+          return reply({ ok: true, currentVersion: '0.1.2', latestVersion: '0.2.0', available: true, notes: '', checkedAt: 1 });
+        }
+        if (tool === 'session_stats') return reply({ ok: true, ...totals });
+        if (tool === 'provider_quota') return reply(quota);
+        return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
+      },
+    });
+
+    // 自动检查延后 1.5 秒，避免和首帧抢时间；推进假时钟让它到点。
+    await site.advance(2000);
+    expect(checks).toBe(item.expected);
+  }
 });

@@ -1,9 +1,19 @@
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 import { looksLikeMinimaxKey } from './app-config.mjs';
 import { keyHint, readConfig, writeConfig } from './config.mjs';
 import { fetchProviderQuota } from './providers.mjs';
 import { readSessionStats } from './stats.mjs';
+import {
+  checkForUpdate,
+  installUpdate,
+  readCurrentVersion,
+  readUpdateStatus,
+  rollbackUpdate,
+} from './updater.mjs';
+
+const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 const TOOLS = [
   {
@@ -38,9 +48,37 @@ const TOOLS = [
       'Store the MiniMax subscription key (sk-…) used for quota lookups. Omit subscriptionKey or region to keep the stored value; an empty subscriptionKey clears the key; any other provider\'s key is rejected with reason not-minimax.',
     inputSchema: {
       type: 'object',
-      properties: { subscriptionKey: { type: 'string' }, region: { type: 'string', enum: ['cn', 'global'] } },
+      properties: {
+        subscriptionKey: { type: 'string' },
+        region: { type: 'string', enum: ['cn', 'global'] },
+        autoCheck: { type: 'boolean' },
+      },
       additionalProperties: false,
     },
+  },
+  {
+    name: 'update_status',
+    description: 'Installed version, auto-check preference, cached latest release, backup and dev-mode flag. Does not use the network.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'check_update',
+    description: 'Check GitHub Releases for the latest version. Cached for 24 hours; failures back off for 15 minutes.',
+    inputSchema: {
+      type: 'object',
+      properties: { force: { type: 'boolean' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'install_update',
+    description: 'Download, verify, back up and install the cached latest release. Requires an installed package, not a development preview.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'rollback_update',
+    description: 'Restore the previous installed version from the single backup.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
 ];
 
@@ -75,7 +113,13 @@ async function callTool(name, args) {
     try {
       const config = readConfig();
       const key = config.keys.minimax;
-      return text({ ok: true, hasKey: Boolean(key), keyHint: keyHint(key), region: config.region });
+      return text({
+        ok: true,
+        hasKey: Boolean(key),
+        keyHint: keyHint(key),
+        region: config.region,
+        autoCheck: config.update.autoCheck,
+      });
     } catch {
       return text({ ok: false, reason: 'io' });
     }
@@ -91,12 +135,33 @@ async function callTool(name, args) {
       const saved = writeConfig({
         keys: { minimax: requested === null ? current.keys.minimax : requested },
         region: args?.region === 'global' || args?.region === 'cn' ? args.region : current.region,
+        update: {
+          autoCheck: typeof args?.autoCheck === 'boolean' ? args.autoCheck : current.update.autoCheck,
+        },
       });
       const key = saved.keys.minimax;
-      return text({ ok: true, hasKey: Boolean(key), keyHint: keyHint(key), region: saved.region });
+      return text({
+        ok: true,
+        hasKey: Boolean(key),
+        keyHint: keyHint(key),
+        region: saved.region,
+        autoCheck: saved.update.autoCheck,
+      });
     } catch {
       return text({ ok: false, reason: 'io' });
     }
+  }
+  if (name === 'update_status') {
+    try { return text(readUpdateStatus({ root: PACKAGE_ROOT })); } catch { return text({ ok: false, reason: 'io' }); }
+  }
+  if (name === 'check_update') {
+    try { return text(await checkForUpdate({ root: PACKAGE_ROOT, force: Boolean(args?.force) })); } catch { return text({ ok: false, reason: 'io' }); }
+  }
+  if (name === 'install_update') {
+    try { return text(await installUpdate({ root: PACKAGE_ROOT })); } catch { return text({ ok: false, reason: 'io' }); }
+  }
+  if (name === 'rollback_update') {
+    try { return text(rollbackUpdate({ root: PACKAGE_ROOT })); } catch { return text({ ok: false, reason: 'io' }); }
   }
   return { ...text({ ok: false, reason: 'unknown-tool' }), isError: true };
 }
@@ -106,7 +171,7 @@ function answer(method, params) {
     return {
       protocolVersion: params?.protocolVersion ?? '2025-06-18',
       capabilities: { tools: {} },
-      serverInfo: { name: 'hud', version: '0.1.0' },
+      serverInfo: { name: 'hud', version: readCurrentVersion(PACKAGE_ROOT) || '0.0.0' },
     };
   }
   if (method === 'tools/list') return { tools: TOOLS };

@@ -54,6 +54,8 @@ function Copy-PluginTree {
         $relUnix = $rel -replace '\\', '/'
         # .minimax-plugin/types is a cache produced by development previews
         if ($relUnix -eq '.minimax-plugin/types' -or $relUnix -like '.minimax-plugin/types/*') { continue }
+        # never carry a marker from the source tree; this install writes its own
+        if ($relUnix -eq '.minimax-plugin/install.json') { continue }
         $target = Join-Path $To $rel
         $targetDir = Split-Path -Parent $target
         if (-not (Test-Path -LiteralPath $targetDir)) {
@@ -110,6 +112,18 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $Destination '.minimax-plugin\plugin.json') -PathType Leaf)) {
         throw "install incomplete, $Destination\.minimax-plugin\plugin.json is missing."
     }
+
+    # Marker for the in-app updater: this copy was placed by the install script,
+    # so updates are allowed to replace it. UTF-8 without BOM.
+    $markerDir = Join-Path $Destination '.minimax-plugin'
+    New-Item -ItemType Directory -Force -Path $markerDir | Out-Null
+    $marker = Join-Path $markerDir 'install.json'
+    $markerJson = @{
+        schemaVersion = 1
+        installedAt   = (Get-Date).ToUniversalTime().ToString('o')
+        source        = 'install.ps1'
+    } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($marker, $markerJson, (New-Object System.Text.UTF8Encoding($false)))
 
     $nodeState = 'not found (Node.js >= 22.5 is required)'
     if (Get-Command node -ErrorAction SilentlyContinue) {

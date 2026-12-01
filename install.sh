@@ -90,6 +90,8 @@ while IFS= read -r -d '' file; do
   rel="${file#"$SOURCE"/}"
   case "$rel" in
     .minimax-plugin/types/*) continue ;;
+    # never carry a marker from the source tree; this install writes its own
+    .minimax-plugin/install.json) continue ;;
   esac
   mkdir -p "$DEST/$(dirname "$rel")"
   cp -f "$file" "$DEST/$rel"
@@ -100,6 +102,12 @@ if [ ! -f "$DEST/.minimax-plugin/plugin.json" ]; then
   echo "error: install incomplete, $DEST/.minimax-plugin/plugin.json is missing" >&2
   exit 1
 fi
+
+# Marker for the in-app updater: this copy was placed by the install script,
+# so updates are allowed to replace it. UTF-8 without BOM.
+mkdir -p "$DEST/.minimax-plugin"
+printf '{"schemaVersion":1,"installedAt":"%s","source":"install.sh"}\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DEST/.minimax-plugin/install.json"
 
 node_state="not found (Node.js >= 22.5 is required)"
 if command -v node >/dev/null 2>&1; then

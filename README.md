@@ -24,6 +24,7 @@ MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显�
 - [配置](#配置)
 - [隐私与数据](#隐私与数据)
 - [已知限制](#已知限制)
+- [版本与发布](#版本与发布)
 - [开发](#开发)
 - [致谢](#致谢)
 - [许可证](#许可证)
@@ -173,7 +174,15 @@ Copy-Item -Recurse -Force ".\mcode-usage-viewer\plugin" "$env:USERPROFILE\.minim
 
 ### 更新
 
-重新执行一次一键脚本即可覆盖同名文件。若从更早的版本升级且行为异常，先删掉 `~/.minimax/plugins/mcode-usage-viewer` 再装一次。
+自动检查在成功后 24 小时内不重复请求；失败后 15 分钟内跳过自动检查（没有会话内重试），下次启动会话时再试。手动点「检查更新」会立即请求，不受这条退避限制。发现新版时，输入框上方的状态条会出现 `新版 x.y.z` 标签，详情页最后一张「版本与更新」卡片给出更新说明、`安装` 与 `回滚` 按钮。安装前会自动备份当前版本，写入失败会恢复原版本。
+
+- 自动检查默认开启，可在详情页关闭；关闭后仍可手动点「检查更新」。
+- 安装完成后需要重启 MiniMax Code 才会加载新代码；只重开一个本地会话是否生效取决于宿主缓存。
+- 开发预览（`extension preview`）不参与自动更新，避免覆盖工作区。
+- **从 0.1.2 升级到 0.2.0 需要重跑一次安装脚本**：0.1.2 还没有更新器，脚本会写入安装标记，之后才能自动更新。
+- fork 或本地改过代码的安装建议关闭自动检查：自动检查只会增加「新版」提示，关闭可避免误点安装覆盖本地改动。
+
+GitHub 无法访问时，重跑一次安装脚本即可手动更新。
 
 ### 卸载
 
@@ -201,6 +210,7 @@ extension { "action": "preview", "pluginId": "mcode-usage-viewer", "sourcePath":
 - provider 的 Key 只从 `~/.minimax/config.yaml` 读取**当前 provider 的那一把**，并且只发给该 provider 自己的额度端点；主机名是写死的常量；SiliconFlow / Moonshot 这类有国际站的，只在该家的白名单域名之间选，配置里的 `baseURL` 只用来识别，不直接作为请求地址
 - MiniMax 订阅 Key 存在 `~/.minimax/v2/plugin-data/mcode-usage-viewer/config.json`（属主可读），界面只显示掩码
 - 任何 Key 都不会进入日志、错误信息、toast、界面文本或会话正文
+- 自动检查更新成功后 24 小时内不再向 GitHub 发请求；发生失败后 15 分钟内跳过自动检查，下次启动会话时重试；手动点「检查更新」会立即请求。只取公开的版本文件，请求不带 Key、会话内容或用户标识（GitHub 可见请求 IP）。可在详情页关闭。
 
 ## 已知限制
 
@@ -211,6 +221,20 @@ extension { "action": "preview", "pluginId": "mcode-usage-viewer", "sourcePath":
 - **智谱新版积分套餐**：某些套餐查询需要额外的组织 / 项目请求头，本版未实现；本账号直连可用。
 - **套餐型只显示百分比，余额型只显示金额**：本版套餐型只解析并显示剩余比例；余额型（DeepSeek / SiliconFlow / OpenRouter / StepFun / Novita / Moonshot）只给可用金额，换算不出「用了套餐的百分之多少」。
 - **智谱的工具调用窗口**按次数计（如 524/4000），不是 token；它排在 5 小时与周之后，只在详情页出现。
+- **更新后需重启**：更新器替换磁盘文件，正在运行的扩展与 MCP 进程仍执行旧代码。
+- **GitHub 不可达时静默降级**：详情页会显示检查失败；用量与额度不受影响。
+- **开发预览不参与自动更新**：预览直接加载仓库目录，写入会覆盖工作区，因此被 `dev-mode` 拒绝。
+- **0.1.2 无法自举**：需要重跑一次安装脚本装到 0.2.0。
+- **极端中断**：写入阶段进程被强杀或断电可能留下混合文件；重跑安装脚本可恢复，备份目录也会保留。
+
+## 版本与发布
+
+1. 修改 `plugin/.minimax-plugin/plugin.json` 的 `version`。
+2. 在 `CHANGELOG.md` 写同名小节（CI 会校验，缺失则失败）。
+3. 提交后打 tag 并推送：`git tag v0.2.0 && git push origin v0.2.0`。
+4. GitHub Actions 会跑服务端测试、生成 `version.json` / `update.json`、先建 draft Release、上传附件后再发布。
+
+发布顺序按 SemVer 递增。检查地址取 GitHub 的 latest release；回填发布旧版本会让已在新版本上的用户收不到提示。
 
 ## 开发
 
@@ -218,18 +242,28 @@ extension { "action": "preview", "pluginId": "mcode-usage-viewer", "sourcePath":
 mcode-usage-viewer/
 ├── install.sh             # 一键安装（macOS / Linux）
 ├── install.ps1            # 一键安装（Windows PowerShell）
+├── CHANGELOG.md           # 版本说明（每个版本一个小节）
+├── scripts/
+│   └── build-release.mjs  # 从 plugin/ 生成 version.json 与 update.json
+├── .github/
+│   └── workflows/
+│       └── release.yml    # 打 tag 后测试、构建并发布 Release
 └── plugin/                # 插件包（只有这一层需要装到 ~/.minimax/plugins/）
     ├── hooks/             # 界面与接线（只读 state，不发请求）
     │   ├── register.tsx   #   状态条层 + 详情页 + 钩子接线
+    │   ├── update.ts      #   更新流程的纯状态转换
+    │   ├── update.test.tsx #   更新状态转换单测
     │   ├── hud.ts         #   纯状态转换（可直接单测）
     │   ├── format.ts      #   纯格式化与阈值
     │   ├── state.ts       #   defineState
     │   └── register.test.tsx  # 宿主渲染测试
     ├── server/            # 取数后端（纯 Node，零依赖，stdio MCP）
-    │   ├── hud-server.mjs #   MCP 服务：session_stats / provider_quota / get_config / set_config
+    │   ├── hud-server.mjs #   MCP 服务：session_stats / provider_quota / get_config / set_config / update_status / check_update / install_update / rollback_update
     │   ├── stats.mjs      #   本地数据库读取、聚合与会话树
     │   ├── providers.mjs  #   provider 识别、额度与余额适配器
     │   ├── app-config.mjs #   config.yaml 子集读取
+    │   ├── version.mjs    #   版本比较与发布清单校验
+    │   ├── updater.mjs    #   检查更新、备份、写入与回滚
     │   └── config.mjs     #   插件自身配置
     └── hud.mcp.json       # MCP 服务声明
 ```
@@ -241,7 +275,9 @@ mcode-usage-viewer/
 extension { "action": "test", "pluginId": "mcode-usage-viewer" }
 
 # 后端（零依赖，纯 node:test）
-cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.test.mjs config.test.mjs server.test.mjs
+cd plugin/server && node --test stats.test.mjs providers.test.mjs app-config.test.mjs config.test.mjs version.test.mjs updater.test.mjs server.test.mjs
+# 发布构建（回到仓库根目录）
+cd ../.. && node --test scripts/build-release.test.mjs
 ```
 
 **约定**（改代码前值得知道）

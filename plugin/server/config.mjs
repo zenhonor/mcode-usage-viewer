@@ -4,9 +4,9 @@ import { dirname, join } from 'node:path';
 import { looksLikeMinimaxKey } from './app-config.mjs';
 import { resolveDataDir } from './stats.mjs';
 
-// Key 按 provider 分开存：`{ "keys": { "minimax": "…" }, "region": "cn" }`。目前只有 MiniMax
-// 需要用户自己填 Key（其它 provider 从 app 配置读），所以 keys 里只有 minimax 一项。
-const EMPTY = { keys: { minimax: '' }, region: 'cn' };
+// Key 按 provider 分开存：`{ "keys": { "minimax": "…" }, "region": "cn", "update": { "autoCheck": true } }`。
+// 目前只有 MiniMax 需要用户自己填 Key（其它 provider 从 app 配置读），所以 keys 里只有 minimax 一项。
+const EMPTY = { keys: { minimax: '' }, region: 'cn', update: { autoCheck: true } };
 
 export function configPath(env = process.env) {
   return join(resolveDataDir(env), 'v2', 'plugin-data', 'mcode-usage-viewer', 'config.json');
@@ -25,16 +25,18 @@ function minimaxKeyOf(raw) {
 
 export function readConfig(env = process.env) {
   const path = configPath(env);
-  if (!existsSync(path)) return { ...EMPTY, keys: { ...EMPTY.keys } };
+  const fallback = () => ({ ...EMPTY, keys: { ...EMPTY.keys }, update: { ...EMPTY.update } });
+  if (!existsSync(path)) return fallback();
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8'));
-    if (raw === null || typeof raw !== 'object') return { ...EMPTY, keys: { ...EMPTY.keys } };
+    if (raw === null || typeof raw !== 'object') return fallback();
     return {
       keys: { minimax: minimaxKeyOf(raw) },
       region: raw.region === 'global' ? 'global' : 'cn',
+      update: { autoCheck: raw?.update?.autoCheck !== false },
     };
   } catch (error) {
-    if (error instanceof SyntaxError) return { ...EMPTY, keys: { ...EMPTY.keys } };
+    if (error instanceof SyntaxError) return fallback();
     throw error;
   }
 }
@@ -46,6 +48,7 @@ export function writeConfig(next, env = process.env) {
   const value = {
     keys: { minimax: typeof keys.minimax === 'string' ? keys.minimax.trim() : '' },
     region: next?.region === 'global' ? 'global' : 'cn',
+    update: { autoCheck: next?.update?.autoCheck !== false },
   };
   writeFileSync(path, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 });
   try {
