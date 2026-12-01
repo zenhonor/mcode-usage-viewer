@@ -27,15 +27,23 @@ import {
 } from './version.mjs';
 
 export const UPDATE_REPO = 'zenhonor/mcode-usage-viewer';
-export const VERSION_URL = `https://github.com/${UPDATE_REPO}/releases/latest/download/version.json`;
-export const updateUrl = (version) => `https://github.com/${UPDATE_REPO}/releases/download/v${version}/update.json`;
+// 走 api.github.com 而不是 github.com 的下载地址：前者在部分网络里可达，后者常常连不上。
+// 发布页的 version.json / update.json 通过资产 API 取回，校验逻辑完全不变。
+export const RELEASE_URL = `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`;
+export const releaseUrl = (version) => `https://api.github.com/repos/${UPDATE_REPO}/releases/tags/v${version}`;
+export const assetUrl = (id) => `https://api.github.com/repos/${UPDATE_REPO}/releases/assets/${id}`;
 
 const CHECK_TTL_MS = 24 * 60 * 60 * 1000;
 const FAIL_TTL_MS = 15 * 60 * 1000;
 const VERSION_MAX_BYTES = 32 * 1024;
+const RELEASE_MAX_BYTES = 256 * 1024;
 const MANIFEST_MAX_BYTES = 12 * 1024 * 1024;
-const LOCK_STALE_MS = 10 * 60 * 1000;
+const CHECK_TIMEOUT_MS = 5000;
+const INSTALL_TIMEOUT_MS = 20000;
 const USER_AGENT = 'mcode-usage-viewer';
+const API_JSON_HEADERS = { 'User-Agent': USER_AGENT, Accept: 'application/vnd.github+json' };
+const API_ASSET_HEADERS = { 'User-Agent': USER_AGENT, Accept: 'application/octet-stream' };
+const LOCK_STALE_MS = 10 * 60 * 1000;
 const PLUGIN_MANIFEST = '.minimax-plugin/plugin.json';
 
 export function pluginDataDir(env = process.env) {
@@ -134,6 +142,58 @@ export function readUpdateStatus({ root, env = process.env, now = Date.now(), ru
   };
 }
 
+function timeoutOrNetwork(error) {
+  return error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'network';
+}
+
+/** One release object from the GitHub API; 404 means no release, 403/429 means rate limited. */
+async function fetchRelease(fetchImpl, url, timeoutMs) {
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      headers: API_JSON_HEADERS,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    return { ok: false, reason: timeoutOrNetwork(error) };
+  }
+  if (response.status === 404) return { ok: false, reason: 'no-release' };
+  if (response.status === 403 || response.status === 429) return { ok: false, reason: 'rate-limited' };
+  if (!response.ok) return { ok: false, reason: 'network' };
+  try {
+    return { ok: true, release: JSON.parse(await readCappedText(response, RELEASE_MAX_BYTES)) };
+  } catch {
+    return { ok: false, reason: 'parse' };
+  }
+}
+
+/** A published asset by name, read through the API so github.com itself need not be reachable. */
+async function fetchAssetText(fetchImpl, release, name, timeoutMs, maxBytes) {
+  const asset = Array.isArray(release?.assets)
+    ? release.assets.find((entry) => entry?.name === name && Number.isFinite(entry?.id))
+    : null;
+  // 资产缺失说明这次发布不完整，等同于没有可用的包。
+  if (!asset) return { ok: false, reason: 'no-release' };
+  let response;
+  try {
+    response = await fetchImpl(assetUrl(asset.id), {
+      headers: API_ASSET_HEADERS,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    return { ok: false, reason: timeoutOrNetwork(error) };
+  }
+  if (response.status === 404) return { ok: false, reason: 'no-release' };
+  if (!response.ok) return { ok: false, reason: 'network' };
+  try {
+    return { ok: true, text: await readCappedText(response, maxBytes) };
+  } catch {
+    return { ok: false, reason: 'parse' };
+  }
+}
+
 export async function checkForUpdate({
   root,
   env = process.env,
@@ -155,22 +215,15 @@ export async function checkForUpdate({
     return { ...resultFromCache(currentVersion, cached, state, true), ok: false, reason: state.lastError };
   }
 
-  let response;
-  try {
-    response = await fetchImpl(VERSION_URL, {
-      headers: { 'User-Agent': USER_AGENT },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(3000),
-    });
-  } catch (error) {
-    return fail(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'network');
-  }
-  if (response.status === 404) return fail('no-release');
-  if (!response.ok) return fail('network');
+  const release = await fetchRelease(fetchImpl, RELEASE_URL, CHECK_TIMEOUT_MS);
+  if (!release.ok) return fail(release.reason);
+  // version.json 是发布契约：资产必须存在，内容还必须通过校验。
+  const versionAsset = await fetchAssetText(fetchImpl, release.release, 'version.json', CHECK_TIMEOUT_MS, VERSION_MAX_BYTES);
+  if (!versionAsset.ok) return fail(versionAsset.reason);
 
   let info;
   try {
-    info = validateVersionInfo(JSON.parse(await readCappedText(response, VERSION_MAX_BYTES)));
+    info = validateVersionInfo(JSON.parse(versionAsset.text));
   } catch {
     return fail('parse');
   }
@@ -285,25 +338,14 @@ export async function installUpdate({
       latestVersion = checked.latestVersion;
     }
 
-    let response;
-    try {
-      response = await fetchImpl(updateUrl(latestVersion), {
-        headers: { 'User-Agent': USER_AGENT },
-        cache: 'no-store',
-        signal: AbortSignal.timeout(20000),
-      });
-    } catch (error) {
-      return {
-        ok: false,
-        reason: error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'network',
-      };
-    }
-    if (response.status === 404) return { ok: false, reason: 'no-release' };
-    if (!response.ok) return { ok: false, reason: 'network' };
+    const release = await fetchRelease(fetchImpl, releaseUrl(latestVersion), INSTALL_TIMEOUT_MS);
+    if (!release.ok) return { ok: false, reason: release.reason };
+    const manifestAsset = await fetchAssetText(fetchImpl, release.release, 'update.json', INSTALL_TIMEOUT_MS, MANIFEST_MAX_BYTES);
+    if (!manifestAsset.ok) return { ok: false, reason: manifestAsset.reason };
 
     let raw;
     try {
-      raw = JSON.parse(await readCappedText(response, MANIFEST_MAX_BYTES));
+      raw = JSON.parse(manifestAsset.text);
     } catch {
       return { ok: false, reason: 'verify' };
     }

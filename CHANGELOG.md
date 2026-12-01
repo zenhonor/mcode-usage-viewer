@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-01
+
+### Changed
+
+- 更新检查与安装改走 `api.github.com` 的 Release 接口：先取 release 对象，再按资产 id 下载 `version.json` / `update.json`。`github.com` 连不上、但 API 可达的网络（例如部分国内网络）现在也能检查与安装。
+
+### Added
+
+- 新增 `rate-limited` 原因：GitHub 接口限流时提示「GitHub 接口限流，稍后再试」，不再笼统报网络错误。
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

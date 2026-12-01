@@ -176,6 +176,7 @@ Install the MiniMax Code plugin mcode-usage-viewer on this machine:
 
 After a successful automatic check the plugin does not request again for 24 hours; after a failure automatic checks are skipped for 15 minutes and retried at the next session start (there is no in-session retry timer). `检查更新` (check for updates) requests immediately and is not affected by that backoff. When a new version exists, the band above the composer shows a `新版 x.y.z` tag and the last card on the detail page, "Version and update", offers the release notes plus `安装` (install) and `回滚` (roll back) buttons. The current version is backed up before installing; a failed write restores the previous version.
 
+- Checks and downloads go through the `api.github.com` release API (assets fetched by id), so they still work where `github.com` itself is unreachable.
 - Automatic checks are on by default and can be turned off on the detail page; when off, `检查更新` (check for updates) still works manually.
 - After installing, restart MiniMax Code to load the new code; whether reopening a local session alone is enough depends on host caching.
 - Development previews (`extension preview`) never auto-update, so the workspace is not overwritten.

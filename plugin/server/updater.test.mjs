@@ -75,9 +75,10 @@ test('checks the latest release and caches success for 24 hours', async () => {
   const root = makePackage();
   const { dir, env } = makeEnv();
   let calls = 0;
-  const fetchImpl = async () => {
-    calls += 1;
-    return jsonResponse({ schemaVersion: 1, version: '0.2.0', notes: '- new', publishedAt: '2026-11-30' });
+  const base = releaseFetch();
+  const fetchImpl = async (url) => {
+    if (String(url) === API_LATEST) calls += 1;
+    return base(url);
   };
   try {
     const first = await checkForUpdate({ root, env, fetchImpl, now: 1_000_000 });
@@ -103,10 +104,11 @@ test('backs off automatic failures for 15 minutes but a forced check retries at 
   const DAY = 24 * 60 * 60 * 1000;
   let calls = 0;
   let fail = false;
-  const fetchImpl = async () => {
-    calls += 1;
+  const base = releaseFetch({ version: '0.2.0' });
+  const fetchImpl = async (url) => {
+    if (String(url) === API_LATEST) calls += 1;
     if (fail) return new Response('', { status: 500 });
-    return jsonResponse({ schemaVersion: 1, version: '0.2.0', notes: '', publishedAt: '' });
+    return base(url);
   };
   try {
     await checkForUpdate({ root, env, fetchImpl, now: 1_000_000 });
@@ -148,11 +150,11 @@ test('installs the cached latest without another version check', async () => {
     latest: { schemaVersion: 1, version: '0.2.0', notes: '- new', publishedAt: '2026-11-30' },
     lastError: 'network',
   }));
+  const base = releaseFetch({ version: '0.2.0' });
   const fetchImpl = async (url) => {
-    // 安装不该再查一遍版本：缓存已经给出了用户确认的那一版。
-    if (String(url).endsWith('/version.json')) throw new Error('must not re-check before installing');
-    if (String(url).endsWith('/update.json')) return jsonResponse(releaseBundle());
-    return new Response('', { status: 404 });
+    // 安装不该再查一遍最新版本：缓存已经给出了用户确认的那一版。
+    if (String(url) === API_LATEST) throw new Error('must not re-check before installing');
+    return base(url);
   };
   try {
     const result = await installUpdate({ root, env, fetchImpl, now });
@@ -189,12 +191,28 @@ function releaseBundle(version = '0.2.0') {
   };
 }
 
-function releaseFetch({ version = '0.2.0', bundle = releaseBundle(version) } = {}) {
+const API_LATEST = 'https://api.github.com/repos/zenhonor/mcode-usage-viewer/releases/latest';
+const API_TAG = (version) => `https://api.github.com/repos/zenhonor/mcode-usage-viewer/releases/tags/v${version}`;
+const API_ASSET = (id) => `https://api.github.com/repos/zenhonor/mcode-usage-viewer/releases/assets/${id}`;
+const VERSION_ASSET_ID = 11;
+const MANIFEST_ASSET_ID = 12;
+
+function releaseObject(version, names = ['version.json', 'update.json']) {
+  const ids = { 'version.json': VERSION_ASSET_ID, 'update.json': MANIFEST_ASSET_ID };
+  return { tag_name: `v${version}`, assets: names.map((name) => ({ id: ids[name], name })) };
+}
+
+// 更新器只碰 api.github.com：先取 release 对象，再按资产 id 取 version.json / update.json。
+function releaseFetch({ version = '0.2.0', bundle = releaseBundle(version), assets = ['version.json', 'update.json'] } = {}) {
   return async (url) => {
-    if (String(url).endsWith('/version.json')) {
+    const target = String(url);
+    if (target === API_LATEST || target === API_TAG(version)) {
+      return jsonResponse(releaseObject(version, assets));
+    }
+    if (target === API_ASSET(VERSION_ASSET_ID)) {
       return jsonResponse({ schemaVersion: 1, version, notes: '- new', publishedAt: '2026-11-30' });
     }
-    if (String(url).endsWith('/update.json')) return jsonResponse(bundle);
+    if (target === API_ASSET(MANIFEST_ASSET_ID)) return jsonResponse(bundle);
     return new Response('', { status: 404 });
   };
 }
@@ -307,18 +325,16 @@ test('an up-to-date release reports already-current without downloading a manife
   const root = makePackage('0.1.2');
   const { dir, env } = makeEnv();
   const urls = [];
+  const base = releaseFetch({ version: '0.1.2' });
   const fetchImpl = async (url) => {
     urls.push(String(url));
-    if (String(url).endsWith('/version.json')) {
-      return jsonResponse({ schemaVersion: 1, version: '0.1.2', notes: '', publishedAt: '' });
-    }
-    return jsonResponse(releaseBundle());
+    return base(url);
   };
   try {
     const result = await installUpdate({ root, env, fetchImpl, now: 2_000_000 });
     assert.equal(result.ok, false);
     assert.equal(result.reason, 'already-current');
-    assert.equal(urls.some((url) => url.endsWith('/update.json')), false);
+    assert.equal(urls.includes(API_ASSET(MANIFEST_ASSET_ID)), false);
     assert.equal(read(join(root, '.minimax-plugin', 'plugin.json')), JSON.stringify({ version: '0.1.2' }));
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -334,12 +350,8 @@ test('a newer version without a published manifest reports no-release', async ()
       root,
       env,
       now: 2_000_000,
-      fetchImpl: async (url) => {
-        if (String(url).endsWith('/version.json')) {
-          return jsonResponse({ schemaVersion: 1, version: '0.2.0', notes: '', publishedAt: '' });
-        }
-        return new Response('', { status: 404 });
-      },
+      // 发布里有版本信息，却没有 update.json 资产：当作没有可安装的包。
+      fetchImpl: releaseFetch({ version: '0.2.0', assets: ['version.json'] }),
     });
     assert.equal(result.ok, false);
     assert.equal(result.reason, 'no-release');
@@ -630,6 +642,50 @@ test('a casing-variant manifest path still resolves to the same file', { skip: p
     assert.equal(result.ok, true);
     assert.equal(read(join(root, 'server', 'hud-server.mjs')), '// new version');
     assert.equal(read(join(root, '.minimax-plugin', 'plugin.json')), JSON.stringify({ version: '0.2.0' }));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('reads the release through the API instead of the github.com download paths', async () => {
+  const root = makePackage('0.1.2');
+  const { dir, env } = makeEnv();
+  const urls = [];
+  const base = releaseFetch({ version: '0.2.0' });
+  try {
+    const result = await checkForUpdate({
+      root,
+      env,
+      now: 1_000_000,
+      fetchImpl: async (url) => {
+        urls.push(String(url));
+        return base(url);
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.latestVersion, '0.2.0');
+    // 先取 release 对象，再按资产 id 取 version.json：两步都停在 api.github.com。
+    assert.deepEqual(urls, [API_LATEST, API_ASSET(VERSION_ASSET_ID)]);
+    assert.equal(urls.some((url) => url.includes('github.com/zenhonor')), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a rate-limited API reports its own reason instead of a network failure', async () => {
+  const root = makePackage('0.1.2');
+  const { dir, env } = makeEnv();
+  try {
+    const result = await checkForUpdate({
+      root,
+      env,
+      now: 1_000_000,
+      fetchImpl: async () => new Response('', { status: 403 }),
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'rate-limited');
   } finally {
     rmSync(root, { recursive: true, force: true });
     rmSync(dir, { recursive: true, force: true });

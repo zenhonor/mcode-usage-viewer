@@ -70,6 +70,7 @@ function reasonText(code: string): string {
   if (code === 'busy') return '另一个会话正在更新';
   if (code === 'no-backup') return '没有可回滚的备份';
   if (code === 'no-release') return '还没有发布版本';
+  if (code === 'rate-limited') return 'GitHub 接口限流，稍后再试';
   if (code === 'dev-mode') return '开发预览不参与自动更新';
   if (code === 'already-current') return '已是最新';
   if (code === 'no-op') return '当前已是备份版本';
