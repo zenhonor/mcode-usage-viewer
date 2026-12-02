@@ -10,10 +10,6 @@ export function formatTps(value: number | null): string {
   return `${value.toFixed(1)} t/s`;
 }
 
-export function hitTone(hitRate: number): 'warning' | undefined {
-  return hitRate < 30 ? 'warning' : undefined;
-}
-
 export type QuotaWindow = {
   id: string;
   label: string;

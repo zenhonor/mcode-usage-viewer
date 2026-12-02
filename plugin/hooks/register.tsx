@@ -9,7 +9,6 @@ import {
   formatCount,
   formatTime,
   formatTps,
-  hitTone,
   quotaHeading,
   quotaWindows,
   windowDetail,
@@ -104,9 +103,6 @@ let quotaDelayMs = 300_000;
 let nextQuotaAt = 0;
 // 最近一次查额度时的模型。会话中途切模型后靠它识别变化，不必等退避到点。
 let lastModel = '';
-
-const tag = (key: string, label: string, tone?: 'warning' | 'danger') =>
-  tone ? Tag({ key, label, tone }) : Tag({ key, label });
 
 export const register: Register = (on) => {
   on('session.start', async (ctx) => {
@@ -848,21 +844,26 @@ export const register: Register = (on) => {
 
   on('ui.render', { site: 'above-prompt' }, async (ctx, e, next) => {
     const hud = ctx.state.get('hud') as HudState;
-    const row: RenderTree[] = [];
+    // 输入框下方那条原生统计栏负责 TTFT、生成速度、总 token 和缓存命中率，
+    // 这里只画它没有的：上下文占用、输入/输出拆分、套餐额度，以及插件自己的告警。
+    // 排版也向那条栏靠拢：12px 次要色纯文本 + `·` 分隔，不再用带底色的芯片。
+    type BandPart = { key: string; label: string; tone?: 'secondary' | 'warning' | 'danger' };
+    const parts: BandPart[] = [];
+    const addPart = (key: string, label: string, tone?: BandPart['tone']) => {
+      if (label) parts.push({ key, label, tone });
+    };
 
     if (hud.status === 'ok' || hud.status === 'stale') {
       const totals = hud.totals as TotalsView | null;
-      // 固定顺序：上下文 → 生成速度 → 入出 → 缓存 → 额度窗口 → 详情。
+      // 固定顺序：上下文 → 输入输出 → 额度窗口 → 刷新/详情。
       if (totals && totals.calls > 0) {
         // 没有 context 就整块不画；有值才谈阈值。
         if (totals.context) {
-          row.push(tag('ctx', `上下文 ${Math.round(totals.context.percent)}%`, contextTone(totals.context.percent)));
+          addPart('ctx', `上下文 ${Math.round(totals.context.percent)}%`, contextTone(totals.context.percent));
         }
-        row.push(tag('tps', `TPS ${formatTps(totals.tpsGen)}`));
-        row.push(tag('io', `输入 ${formatCount(totals.input + totals.cacheRead)} · 输出 ${formatCount(totals.output)}`));
-        row.push(tag('hit', `缓存 ${Math.round(totals.hitRate)}%`, hitTone(totals.hitRate)));
+        addPart('io', `输入 ${formatCount(totals.input + totals.cacheRead)} · 输出 ${formatCount(totals.output)}`);
       } else if (hud.status === 'stale') {
-        row.push(tag('none', '—'));
+        addPart('none', '—');
       }
       // 没有 Key / 未注册 provider 时额度段整段隐藏；失败原因记在 `quotaNote`。
       const quotaNote = String(hud.quotaNote ?? '');
@@ -871,39 +872,55 @@ export const register: Register = (on) => {
       const windows = quotaWindows(quotaView, 2);
       if (quotaNote === 'unauthorized') {
         // Key 失效时上一次的百分比不能再以「当前值」示人，只留一个危险标记（§8）。
-        row.push(Tag({ key: 'quota-invalid', label: 'Key 失效', tone: 'danger' }));
+        addPart('quota-invalid', 'Key 失效', 'danger');
       } else if (quotaView?.kind === 'balance') {
-        const label = balanceLabel(quotaView.balance);
-        if (label) row.push(tag('balance', label));
+        addPart('balance', balanceLabel(quotaView.balance) ?? '');
       } else if (windows.length > 0) {
         // 只画前两个窗口；短名来自窗口 id，不用服务器 label。
         for (const slot of windows) {
-          row.push(tag(`quota-${slot.id}`, windowTagLabel(slot), windowNeedsWarning(slot) ? 'warning' : undefined));
+          addPart(`quota-${slot.id}`, windowTagLabel(slot), windowNeedsWarning(slot) ? 'warning' : undefined);
         }
       }
       // 额度或余额只要还在显示上一次的值，取数失败就必须说明它已经过期。
       const showsQuota = windows.length > 0 || Boolean(balanceLabel(quotaView?.balance));
       if (showsQuota && (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io')) {
-        row.push(tag('quota-stale', '额度过期'));
+        addPart('quota-stale', '额度过期', 'warning');
       }
       // 「额度过期」已经说明取数失败，不再叠一个单独的「过期」。
       if (hud.status === 'stale' && !(showsQuota && (quotaNote === 'network' || quotaNote === 'parse' || quotaNote === 'io'))) {
-        row.push(tag('stale', '过期'));
+        addPart('stale', '过期', 'warning');
       }
     } else if (hud.status === 'failed') {
-      row.push(tag('none', '—'));
+      addPart('none', '—');
     }
 
-    // 更新提示只挂一个 Tag：有可用新版时显示版本号；磁盘上已装好但本次运行还是旧版时提示重启。
+    // 更新提示只挂一条：有可用新版时显示版本号；磁盘上已装好但本次运行还是旧版时提示重启。
     // 两者互斥，且开发预览一律不提示（自己就是源码，谈不上升级）。
     const update = ctx.state.get('update') as UpdateState;
     if (!update.devMode) {
       if (update.available && update.latest) {
-        row.push(Tag({ key: 'update-available', label: `新版 ${update.latest}`, tone: 'warning' }));
+        addPart('update-available', `新版 ${update.latest}`, 'warning');
       } else if (versionsDiffer(update.current, update.running)) {
-        row.push(Tag({ key: 'update-restart', label: '待重启', tone: 'warning' }));
+        addPart('update-restart', '待重启', 'warning');
       }
     }
+
+    // 纯文本项 + `·` 分隔，和输入框下面的原生栏保持一致；数字用等宽数字，刷新时不会跳宽。
+    const row: RenderTree[] = [];
+    parts.forEach((part, index) => {
+      if (index > 0) {
+        row.push(Text({ key: `sep-${part.key}`, size: 'sm', tone: 'tertiary', children: '·' }));
+      }
+      row.push(
+        Text({
+          key: part.key,
+          size: 'sm',
+          tone: part.tone ?? 'secondary',
+          tabular: true,
+          children: part.label,
+        }),
+      );
+    });
 
     // 两个只有图标的按钮：先刷新、再详情。空 label 由宿主按「纯图标按钮」渲染。
     row.push(

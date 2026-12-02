@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-02
+
+### Changed
+
+- 状态条按「与原生栏分工」重排：TTFT、生成速度、总 token 与缓存命中率交给输入框下方的原生统计栏，插件条只保留上下文占用、输入/输出拆分与套餐额度，两处不再重复同一组数字。
+- 状态条普通项改为与原生栏一致的次要色纯文本 + `·` 分隔，不再使用带底色的芯片；`Key 失效`、`额度过期`、`过期`、`新版`、`待重启` 仍按 tone 染色。详情页的速度、命中率与统计口径不变。
+
 ## [0.2.1] - 2026-12-01
 
 ### Changed

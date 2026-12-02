@@ -8,9 +8,9 @@
 [![Runtime](https://img.shields.io/badge/runtime-local%20sessions-lightgrey?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer#%E7%8E%AF%E5%A2%83%E8%A6%81%E6%B1%82)
 [![License](https://img.shields.io/badge/license-MIT-3DA639?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer/blob/main/LICENSE)
 
-> 给 [MiniMax Code](https://www.minimax.io) 桌面版加一条会话状态条：上下文占用、生成速度、本会话 token 用量与缓存命中率，以及**当前 provider 的套餐剩余额度**。
+> 给 [MiniMax Code](https://www.minimax.io) 桌面版加一条会话状态条：上下文占用、本会话的输入/输出用量（含子代理）与**当前 provider 的套餐剩余额度**，和输入框下方的原生统计栏互补。
 
-MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显示生成速度、累计用量，也不显示你订阅的套餐还剩多少。这个插件补上这些，并且会**按当前会话实际使用的 provider** 去查它自己的额度 —— 你切到哪家，它就查哪家，切换模型后最多 30 秒自动跟上。
+MiniMax Code 输入框下方的原生栏显示 TTFT、生成速度、总 token 与缓存命中率，但给不了输入/输出拆分（含派出的子代理），也不显示你订阅的套餐还剩多少。这个插件补上这些，并且会**按当前会话实际使用的 provider** 去查它自己的额度 —— 你切到哪家，它就查哪家，切换模型后最多 30 秒自动跟上。
 
 ---
 
@@ -31,16 +31,16 @@ MiniMax Code 自带的控件只显示上下文占用和缓存命中率，不显�
 
 ## 功能
 
-**输入框上方一行**（与内置控件并存，不替换它）：
+**输入框上方一行**（与输入框下方的原生统计栏分工，不重复）：
 
 ![输入框上方的会话状态条](assets/status-band.png)
 
 - **上下文占用** —— 最近一次请求的提示词占用量 ÷ 窗口大小；≥70% 提醒、≥90% 危险
-- **生成速度** —— `TPS` = `Σ输出 ÷ Σ生成时长`（`decode_duration_ms`，不含 prefill 与排队）
 - **累计用量** —— 本会话输入总量（缓存 + 非缓存）与输出总量，**含派出的子代理**
-- **缓存命中率** —— 本会话 `cacheRead / (cacheRead + 非缓存输入)`
 - **套餐额度** —— 当前 provider 的前两个额度窗口，剩余百分比；剩余 < 10% 升为警示态；余额型 provider 显示金额
 - **右侧两个图标** —— ⟳ 立刻重取用量与额度（不必等下一拍）；ⓘ 打开详情页
+
+> TTFT、生成速度、总 token 与缓存命中率由输入框下方的原生统计栏显示，插件条不再重复这两项；详情页仍保留速度、命中率与各自的统计口径。
 
 **详情页**（点右侧的 ⓘ 图标打开，侧栏页签）：
 
@@ -285,7 +285,7 @@ cd ../.. && node --test scripts/build-release.test.mjs
 
 - `ctx` 不能作为值传递 —— 宿主的静态扫描会拒绝整个包，所有 `ctx.*` 调用必须完整写在钩子体内
 - 绘图必须是纯读：只能读 `ctx.state` / `ctx.clock.now()`
-- 状态条最多两行、三个按钮，只用 `sm` 字号，状态只能用 `Tag` 的 tone 表达
+- 状态条最多两行、三个按钮，只用 `sm` 字号，状态用 tone 表达；正文项与输入框下方的原生栏同款（次要色纯文本 + `·` 分隔），只有告警才染色
 - 零第三方依赖，只能用 Node 内置模块
 
 ## 致谢

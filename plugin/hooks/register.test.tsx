@@ -11,7 +11,6 @@ import {
   formatResetCountdown,
   formatTime,
   formatTps,
-  hitTone,
   quotaHeading,
   quotaWindows,
   windowNeedsWarning,
@@ -104,7 +103,7 @@ test('idle keeps the detail button and hides every number', async () => {
     state: { hud: { status: 'idle', totals: null, quota: null, note: '' } },
   });
   expect(find(site, { key: 'open' })).toBeDefined();
-  expect(find(site, { text: /缓存/ })).toBe(undefined);
+  expect(find(site, { text: /输入/ })).toBe(undefined);
 });
 
 test('ok renders one row in the fixed order', async () => {
@@ -119,26 +118,28 @@ test('ok renders one row in the fixed order', async () => {
       return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
     },
   });
-  // 顺序是用户指定的：上下文 → TPS → 输入输出 → 缓存 → 额度窗口 → 刷新/详情。
-  const keys = findAll(site, { type: 'Tag' }).map((node) => (node.node as { key?: string }).key);
-  expect(keys).toEqual(['ctx', 'tps', 'io', 'hit', 'quota-5h', 'quota-week']);
+  // 顺序是用户指定的：上下文 → 输入输出 → 额度窗口 → 刷新/详情。
+  // 速度与缓存命中原生栏已经显示，状态条不再重复（分隔符不是统计项，排除掉）。
+  const keys = findAll(site, { type: 'Text' })
+    .map((node) => (node.node as { key?: string }).key)
+    .filter((key): key is string => typeof key === 'string' && !key.startsWith('sep-'));
+  expect(keys).toEqual(['ctx', 'io', 'quota-5h', 'quota-week']);
   const buttons = findAll(site, { type: 'Button' }).map((node) => (node.node as { key?: string }).key);
   expect(buttons).toEqual(['refresh', 'open']);
   expect(find(site, { text: '上下文 12%' })).toBeDefined();
-  expect(find(site, { text: 'TPS 18.2 t/s' })).toBeDefined();
   expect(find(site, { text: '输入 10.0k · 输出 200' })).toBeDefined();
-  expect(find(site, { text: '缓存 90%' })).toBeDefined();
   expect(find(site, { text: '5h 62%' })).toBeDefined();
+  expect(find(site, { text: /TPS|缓存/ })).toBe(undefined);
   expect(find(site, { text: '周 83%' })).toBeDefined();
   expect(find(site, { key: 'open' })).toBeDefined();
 });
 
-test('a context under 70% needs no tone, 70% and 90% do', async () => {
+test('context tone: neutral below 70%, warning at 70%, danger at 90%', async () => {
   const at = (percent: number) => ({
     ...totals,
     context: { ...totals.context, percent },
   });
-  for (const [percent, expected] of [[69, undefined], [75, 'warning'], [95, 'danger']] as const) {
+  for (const [percent, expected] of [[69, 'secondary'], [75, 'warning'], [95, 'danger']] as const) {
     const site = await mount({
       register,
       site: 'above-prompt',
@@ -149,14 +150,14 @@ test('a context under 70% needs no tone, 70% and 90% do', async () => {
   }
 });
 
-test('no key hides the quota tag entirely', async () => {
+test('no key hides the quota section entirely', async () => {
   const site = await mount({
     register,
     site: 'above-prompt',
     state: { hud: { status: 'ok', totals, quota: { ok: false, reason: 'no-key' }, note: '' } },
   });
   expect(find(site, { text: /5h / })).toBe(undefined);
-  expect(find(site, { text: '缓存 90%' })).toBeDefined();
+  expect(find(site, { text: '输入 10.0k · 输出 200' })).toBeDefined();
 });
 
 test('a removed key hides the last good quota too', async () => {
@@ -171,7 +172,7 @@ test('a removed key hides the last good quota too', async () => {
     state: { hud: cleared },
   });
   expect(find(site, { text: /5h / })).toBe(undefined);
-  expect(find(site, { text: '缓存 90%' })).toBeDefined();
+  expect(find(site, { text: '输入 10.0k · 输出 200' })).toBeDefined();
 });
 
 test('stale keeps the numbers and adds a marker', async () => {
@@ -186,7 +187,7 @@ test('stale keeps the numbers and adds a marker', async () => {
       return reply({ ok: true, hasKey: true, keyHint: 'sk-cp-…wxyz', region: 'cn' });
     },
   });
-  expect(find(site, { text: '缓存 90%' })).toBeDefined();
+  expect(find(site, { text: '输入 10.0k · 输出 200' })).toBeDefined();
   expect(find(site, { text: '过期' })).toBeDefined();
 });
 
@@ -206,8 +207,6 @@ test('format helpers follow the spec', () => {
   expect(formatCount(1_240_000)).toBe('1.24M');
   expect(formatTps(null)).toBe('—');
   expect(formatTps(18.24)).toBe('18.2 t/s');
-  expect(hitTone(20)).toBe('warning');
-  expect(hitTone(80)).toBe(undefined);
 });
 
 test('contextTone steps at 70 and 90', () => {  expect(contextTone(69.9)).toBe(undefined);
@@ -657,7 +656,7 @@ test('a quota failure with no last good value draws no freshness marker', async 
   });
   expect(find(site, { text: '额度过期' })).toBe(undefined);
   expect(find(site, { text: /5h / })).toBe(undefined);
-  expect(find(site, { text: '缓存 90%' })).toBeDefined();
+  expect(find(site, { text: '输入 10.0k · 输出 200' })).toBeDefined();
 });
 
 test('a stale quota note replaces the plain stale marker instead of doubling it', async () => {

@@ -8,9 +8,9 @@
 [![Runtime](https://img.shields.io/badge/runtime-local%20sessions-lightgrey?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer#requirements)
 [![License](https://img.shields.io/badge/license-MIT-3DA639?style=flat-square)](https://github.com/zenhonor/mcode-usage-viewer/blob/main/LICENSE)
 
-> A session status band for the [MiniMax Code](https://www.minimax.io) desktop app: context usage, generation speed, per-session token totals and cache hit rate, plus the **remaining plan quota of the provider you are actually using**.
+> A session status band for the [MiniMax Code](https://www.minimax.io) desktop app: context usage, per-session input/output totals (sub-agents included) and the **remaining plan quota of the provider you are actually using** — complementary to the built-in stats row below the composer.
 
-The built-in indicator shows context usage and cache hit rate only — no generation speed, no accumulated usage, and nothing about how much of your plan is left. This plugin adds them, and queries **the provider the current session is really using**, so switching providers switches the quota source too (at most 30 seconds behind).
+The built-in row below the composer shows TTFT, generation speed, total tokens and cache hit rate, but it cannot break input and output down (sub-agents included) and shows nothing about how much of your plan is left. This plugin adds them, and queries **the provider the current session is really using**, so switching providers switches the quota source too (at most 30 seconds behind).
 
 ---
 
@@ -31,16 +31,16 @@ The built-in indicator shows context usage and cache hit rate only — no genera
 
 ## Features
 
-**One row above the composer** (it sits next to the built-in indicator, it does not replace it):
+**One row above the composer** (it complements the built-in stats row below the composer instead of repeating it):
 
 ![The status band above the composer](assets/status-band.png)
 
 - **Context usage** — prompt tokens of the latest request ÷ window size; warns at ≥70%, danger at ≥90%
-- **Generation speed** — `TPS` = `Σ output ÷ Σ decode time` (`decode_duration_ms`, excluding prefill and queueing)
 - **Accumulated usage** — total input (cached + uncached) and output of this session, **including spawned sub-agents**
-- **Cache hit rate** — `cacheRead / (cacheRead + uncached input)` for this session
 - **Plan quota** — the first two quota windows of the current provider as remaining percentages; below 10% it turns into a warning state; balance-based providers show an amount
 - **Two icons on the right** — ⟳ refetches usage and quota immediately; ⓘ opens the detail page
+
+> TTFT, generation speed, total tokens and cache hit rate are shown by the built-in stats row below the composer; the band no longer repeats them. The detail page keeps speed, hit rate and their exact definitions.
 
 **Detail page** (side-panel tab, opened by the ⓘ icon):
 
@@ -285,7 +285,7 @@ cd ../.. && node --test scripts/build-release.test.mjs
 
 - `ctx` must never be passed as a value — the host's static scan rejects the whole package; every `ctx.*` call has to be written out inside the hook body
 - Drawing is read-only: only `ctx.state` and `ctx.clock.now()` may be read
-- The band allows at most two rows and three buttons, `sm` text size only, and status expressed through `Tag` tone only
+- The band allows at most two rows and three buttons, `sm` text size only, and status expressed through tone; ordinary items match the built-in row below the composer (secondary plain text separated by `·`), and only warnings are tinted
 - Zero third-party dependencies: Node built-in modules only
 
 ## Acknowledgements
